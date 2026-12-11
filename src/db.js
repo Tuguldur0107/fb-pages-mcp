@@ -1,0 +1,81 @@
+import pg from 'pg';
+import { config } from './config.js';
+import { encrypt, decrypt } from './crypto.js';
+
+export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5 });
+
+export async function migrate() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS pages (
+      id          TEXT PRIMARY KEY,
+      name        TEXT NOT NULL,
+      category    TEXT,
+      token_enc   TEXT NOT NULL,
+      active      BOOLEAN NOT NULL DEFAULT TRUE,
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS jobs (
+      id          BIGSERIAL PRIMARY KEY,
+      kind        TEXT NOT NULL,          -- story | post | reel
+      page_id     TEXT NOT NULL REFERENCES pages(id),
+      payload     JSONB NOT NULL,
+      run_at      TIMESTAMPTZ NOT NULL,
+      status      TEXT NOT NULL DEFAULT 'pending', -- pending|running|done|failed|cancelled
+      attempts    INT NOT NULL DEFAULT 0,
+      result      JSONB,
+      error       TEXT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS jobs_due_idx ON jobs (status, run_at);
+  `);
+}
+
+export async function upsertPage({ id, name, category, token }) {
+  await pool.query(
+    `INSERT INTO pages (id, name, category, token_enc, active, updated_at)
+     VALUES ($1,$2,$3,$4,TRUE,now())
+     ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, category=EXCLUDED.category,
+       token_enc=EXCLUDED.token_enc, active=TRUE, updated_at=now()`,
+    [id, name, category || null, encrypt(token)],
+  );
+}
+
+export async function listPages() {
+  const { rows } = await pool.query(
+    'SELECT id, name, category, updated_at FROM pages WHERE active ORDER BY name',
+  );
+  return rows;
+}
+
+export async function getPageToken(pageId) {
+  const { rows } = await pool.query('SELECT token_enc FROM pages WHERE id=$1 AND active', [pageId]);
+  if (!rows[0]) throw new Error(`Page ${pageId} is not connected. Run list_pages to see connected pages.`);
+  return decrypt(rows[0].token_enc);
+}
+
+// Resolve page references given as ids or (partial, case-insensitive) names.
+export async function resolvePages(refs) {
+  const pages = await listPages();
+  if (!refs || refs.length === 0) throw new Error('Give at least one page (id or name).');
+  if (refs.length === 1 && String(refs[0]).toLowerCase() === 'all') return pages;
+  return refs.map((ref) => {
+    const r = String(ref).trim().toLowerCase();
+    const exact = pages.find((p) => p.id === ref || p.name.toLowerCase() === r);
+    if (exact) return exact;
+    const partial = pages.filter((p) => p.name.toLowerCase().includes(r));
+    if (partial.length === 1) return partial[0];
+    if (partial.length > 1) {
+      throw new Error(`"${ref}" matches several pages: ${partial.map((p) => p.name).join(', ')}`);
+    }
+    throw new Error(`No connected page matches "${ref}".`);
+  });
+}
+
+export async function createJob({ kind, pageId, payload, runAt }) {
+  const { rows } = await pool.query(
+    'INSERT INTO jobs (kind, page_id, payload, run_at) VALUES ($1,$2,$3,$4) RETURNING id',
+    [kind, pageId, payload, runAt],
+  );
+  return Number(rows[0].id);
+}

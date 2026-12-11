@@ -1,0 +1,31 @@
+// Central config. All secrets come from environment variables (set in Railway).
+function req(name) {
+  const v = process.env[name];
+  if (!v) throw new Error(`Missing required env var: ${name}`);
+  return v;
+}
+
+export const config = {
+  port: Number(process.env.PORT || 8080),
+  baseUrl: (process.env.BASE_URL || '').replace(/\/$/, ''),
+  databaseUrl: req('DATABASE_URL'),
+  mcpSecret: req('MCP_SECRET'), // path secret for /mcp/<secret> and admin pages
+  tokenEncKey: req('TOKEN_ENC_KEY'), // 64 hex chars (32 bytes) for AES-256-GCM
+  fbAppId: process.env.FB_APP_ID || '',
+  fbAppSecret: process.env.FB_APP_SECRET || '',
+  fbLoginConfigId: process.env.FB_LOGIN_CONFIG_ID || '', // optional: Facebook Login for Business config
+  graphVersion: process.env.GRAPH_VERSION || 'v24.0',
+  defaultTz: process.env.DEFAULT_TZ_OFFSET || '+08:00', // Ulaanbaatar
+  mediaDir: process.env.MEDIA_DIR || '/data/media',
+  schedulerIntervalMs: Number(process.env.SCHEDULER_INTERVAL_MS || 60_000),
+};
+
+export const FB_SCOPES = [
+  'pages_show_list',
+  'pages_read_engagement',
+  'pages_manage_posts',
+  'pages_manage_engagement',
+  'pages_read_user_content',
+  'read_insights',
+  'business_management',
+];

@@ -1,0 +1,160 @@
+// Media helpers: combine a generated video with a voiceover / music track using ffmpeg,
+// and host the result at a public, unguessable URL Meta can fetch.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { config } from './config.js';
+
+const MAX_BYTES = 500 * 1024 * 1024;
+const KEEP_DAYS = 14;
+
+export async function ensureMediaDir() {
+  await fs.mkdir(config.mediaDir, { recursive: true });
+}
+
+async function download(url, dest) {
+  if (!/^https:\/\//.test(url)) throw new Error(`Only https URLs are accepted: ${url}`);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Download failed (${res.status}) for ${url}`);
+  const len = Number(res.headers.get('content-length') || 0);
+  if (len > MAX_BYTES) throw new Error('File is larger than 500 MB.');
+  let seen = 0;
+  const guard = new TransformStream({
+    transform(chunk, ctl) {
+      seen += chunk.byteLength;
+      if (seen > MAX_BYTES) ctl.error(new Error('File is larger than 500 MB.'));
+      else ctl.enqueue(chunk);
+    },
+  });
+  await pipeline(Readable.fromWeb(res.body.pipeThrough(guard)), createWriteStream(dest));
+}
+
+function run(cmd, args) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    p.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+    p.on('error', reject);
+    p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg failed: ${err.slice(-800)}`))));
+  });
+}
+
+function probe(file) {
+  return new Promise((resolve, reject) => {
+    const p = spawn('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', file]);
+    let out = '';
+    p.stdout.on('data', (d) => { out += d; });
+    p.on('error', reject);
+    p.on('close', (code) => {
+      if (code !== 0) return reject(new Error('Could not read media file (unsupported format?)'));
+      const j = JSON.parse(out || '{}');
+      resolve({
+        duration: Number(j.format?.duration || 0),
+        hasAudio: (j.streams || []).some((s) => s.codec_type === 'audio'),
+      });
+    });
+  });
+}
+
+export function publicUrl(file) {
+  return `${config.baseUrl}/media/${path.basename(file)}`;
+}
+
+/**
+ * Builds a vertical-ready MP4 from a video plus optional voiceover and music.
+ * - voice: full volume; original video audio kept at original_volume (0 drops it)
+ * - music: mixed under everything at music_volume
+ * - fit_9x16: scale+pad to 1080x1920 (Reels/Stories format)
+ * - length follows the video unless end_with_voice is true (then the video is looped/cut to the voice)
+ */
+export async function composeVideo({
+  videoUrl, voiceUrl, musicUrl,
+  originalVolume = 0, musicVolume = 0.15, fit9x16 = true, endWithVoice = false,
+}) {
+  await ensureMediaDir();
+  const id = crypto.randomUUID();
+  const tmp = await fs.mkdtemp(path.join(config.mediaDir, 'tmp-'));
+  try {
+    const v = path.join(tmp, 'v');
+    await download(videoUrl, v);
+    const vInfo = await probe(v);
+    let target = vInfo.duration;
+    const inputs = [];
+    if (endWithVoice && voiceUrl) inputs.push('-stream_loop', '-1');
+    inputs.push('-i', v);
+
+    const audioLabels = [];
+    const filters = [];
+    let idx = 1;
+    if (voiceUrl) {
+      const a = path.join(tmp, 'voice');
+      await download(voiceUrl, a);
+      if (endWithVoice) target = (await probe(a)).duration;
+      inputs.push('-i', a);
+      filters.push(`[${idx}:a]aresample=48000,volume=1.0[voice]`);
+      audioLabels.push('[voice]');
+      idx += 1;
+    }
+    if (musicUrl) {
+      const m = path.join(tmp, 'music');
+      await download(musicUrl, m);
+      inputs.push('-stream_loop', '-1', '-i', m);
+      filters.push(`[${idx}:a]aresample=48000,volume=${musicVolume}[music]`);
+      audioLabels.push('[music]');
+      idx += 1;
+    }
+
+    // Original audio: probe-free approach, only used when asked (videos from AI tools are often silent).
+    if (originalVolume > 0 && vInfo.hasAudio) {
+      filters.push(`[0:a]aresample=48000,volume=${originalVolume}[orig]`);
+      audioLabels.push('[orig]');
+    }
+
+    const vf = fit9x16
+      ? '[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[vout]'
+      : '[0:v]fps=30,format=yuv420p[vout]';
+    filters.push(vf);
+
+    const maps = ['-map', '[vout]'];
+    if (audioLabels.length) {
+      filters.push(`${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=longest:normalize=0,apad[aout]`);
+      maps.push('-map', '[aout]');
+    }
+
+    const out = path.join(config.mediaDir, `${id}.mp4`);
+    const args = [
+      '-y', ...inputs,
+      '-filter_complex', filters.join(';'),
+      ...maps,
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-profile:v', 'high',
+      '-c:a', 'aac', '-b:a', '160k', '-ar', '48000',
+      '-movflags', '+faststart',
+    ];
+    // Explicit length: the video's, or the voiceover's when end_with_voice (video is looped).
+    // apad keeps audio running so a short voice doesn't end the clip early.
+    if (!target) throw new Error('Could not determine media duration.');
+    args.push('-t', target.toFixed(3));
+    args.push(out);
+    await run('ffmpeg', args);
+    const stat = await fs.stat(out);
+    return { url: publicUrl(out), bytes: stat.size };
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+export async function cleanupOldMedia() {
+  try {
+    const files = await fs.readdir(config.mediaDir);
+    const cutoff = Date.now() - KEEP_DAYS * 86400_000;
+    for (const f of files) {
+      const p = path.join(config.mediaDir, f);
+      const st = await fs.stat(p);
+      if (st.mtimeMs < cutoff) await fs.rm(p, { recursive: true, force: true });
+    }
+  } catch { /* dir may not exist yet */ }
+}
