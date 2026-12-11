@@ -71,9 +71,20 @@ export function publicUrl(file) {
  * - fit_9x16: scale+pad to 1080x1920 (Reels/Stories format)
  * - length follows the video unless end_with_voice is true (then the video is looped/cut to the voice)
  */
+const POSITIONS = {
+  'top-left': ['M', 'M'],
+  'top-center': ['(W-w)/2', 'M'],
+  'top-right': ['W-w-M', 'M'],
+  center: ['(W-w)/2', '(H-h)/2'],
+  'bottom-left': ['M', 'H-h-M'],
+  'bottom-center': ['(W-w)/2', 'H-h-M'],
+  'bottom-right': ['W-w-M', 'H-h-M'],
+};
+
 export async function composeVideo({
   videoUrl, voiceUrl, musicUrl,
   originalVolume = 0, musicVolume = 0.15, fit9x16 = true, endWithVoice = false,
+  overlays = [],
 }) {
   await ensureMediaDir();
   const id = crypto.randomUUID();
@@ -114,10 +125,32 @@ export async function composeVideo({
       audioLabels.push('[orig]');
     }
 
-    const vf = fit9x16
-      ? '[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[vout]'
-      : '[0:v]fps=30,format=yuv420p[vout]';
-    filters.push(vf);
+    filters.push(fit9x16
+      ? '[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30[v0]'
+      : '[0:v]fps=30[v0]');
+
+    // Image overlays (logos, end cards): real brand assets on top of the AI footage.
+    let vLabel = 'v0';
+    for (const [i, o] of overlays.entries()) {
+      const img = path.join(tmp, `ov${i}`);
+      await download(o.imageUrl, img);
+      inputs.push('-loop', '1', '-i', img);
+      const [x, y] = POSITIONS[o.position || 'top-left'] || POSITIONS['top-left'];
+      const m = String(o.margin ?? 48);
+      const fade = o.fade ?? 0.3;
+      const start = o.start ?? 0;
+      const end = o.end ?? 9999;
+      let chain = `[${idx}:v]format=rgba`;
+      if (o.width) chain += `,scale=${Math.round(o.width)}:-1`;
+      if (fade > 0 && start > 0) chain += `,fade=t=in:st=${start}:d=${fade}:alpha=1`;
+      chain += `[ov${i}]`;
+      filters.push(chain);
+      const next = `v${i + 1}`;
+      filters.push(`[${vLabel}][ov${i}]overlay=x=${x.replaceAll('M', m)}:y=${y.replaceAll('M', m)}:enable='between(t,${start},${end})':shortest=0[${next}]`);
+      vLabel = next;
+      idx += 1;
+    }
+    filters.push(`[${vLabel}]format=yuv420p[vout]`);
 
     const maps = ['-map', '[vout]'];
     if (audioLabels.length) {

@@ -128,12 +128,23 @@ export function buildMcpServer() {
       music_volume: z.number().min(0).max(2).optional().describe('Music volume under the voice (default 0.15)'),
       fit_9x16: z.boolean().optional().describe('Scale/pad to 1080x1920 (default true)'),
       end_with_voice: z.boolean().optional().describe('Loop/cut the video to the voiceover length instead of the video length (default false)'),
+      overlays: z.array(z.object({
+        image_url: z.string().url().describe('PNG (transparent works) or JPG: logo, badge, end card'),
+        position: z.enum(['top-left', 'top-center', 'top-right', 'center', 'bottom-left', 'bottom-center', 'bottom-right']).optional(),
+        width: z.number().int().min(16).max(1080).optional().describe('Width in px on the 1080x1920 frame; height keeps aspect'),
+        start: z.number().min(0).optional().describe('Seconds; default 0'),
+        end: z.number().min(0).optional().describe('Seconds; default until the end'),
+        margin: z.number().int().min(0).max(400).optional().describe('Distance from the edge in px (default 48)'),
+      })).max(8).optional().describe('Real brand images drawn over the video (AI video cannot render logos faithfully)'),
     },
     annotations: { readOnlyHint: false, openWorldHint: true },
   }, wrap(async (a) => composeVideo({
     videoUrl: a.video_url, voiceUrl: a.voice_url, musicUrl: a.music_url,
     originalVolume: a.original_volume ?? 0, musicVolume: a.music_volume ?? 0.15,
     fit9x16: a.fit_9x16 ?? true, endWithVoice: a.end_with_voice ?? false,
+    overlays: (a.overlays || []).map((o) => ({
+      imageUrl: o.image_url, position: o.position, width: o.width, start: o.start, end: o.end, margin: o.margin,
+    })),
   })));
 
   server.registerTool('list_posts', {
