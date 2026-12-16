@@ -9,6 +9,7 @@ import { ensureMediaDir } from './media.js';
 import { signState, verifyState, safeEqual } from './crypto.js';
 import { exchangeCode, longLivedUserToken, fetchUserPages } from './graph.js';
 import { mountBot } from './bot/index.js';
+import { mountLegal } from './legal.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -22,6 +23,7 @@ a.btn{display:inline-block;background:#1877f2;color:#fff;padding:10px 18px;borde
 li{margin:4px 0}.muted{color:#65676b;font-size:14px}</style><h1>${esc(title)}</h1>${body}`;
 
 app.get('/health', (_req, res) => res.json({ ok: true }));
+mountLegal(app);
 app.get('/', (_req, res) => res.type('text').send('fb-pages-mcp is running.'));
 
 // ---------- MCP endpoint (secret in path; Claude custom connector URL) ----------

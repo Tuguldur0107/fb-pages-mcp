@@ -75,6 +75,17 @@ export function registerBotTools(server, { wrap, resolvePages }) {
     return { sent: true, conversation_id, bot_paused_until: until.toISOString() };
   }));
 
+  server.registerTool('bot_delete_user_data', {
+    title: 'Delete one customer\'s data (privacy request)',
+    description: 'Permanently deletes the conversation, its messages and the customer\'s leads. Use when a customer asks to delete their data. Cannot be undone; confirm with the user first.',
+    inputSchema: { conversation_id: z.number().int() },
+    annotations: { destructiveHint: true },
+  }, wrap(async ({ conversation_id }) => {
+    const r = await botStore.deleteUserData(conversation_id);
+    if (!r) throw new Error(`Conversation ${conversation_id} not found`);
+    return { deleted: true, conversation_id, ...r };
+  }));
+
   server.registerTool('bot_subscribe_page', {
     title: 'Subscribe Pages to the Messenger webhook',
     description: 'Subscribes the app to messages, messaging_postbacks and message_echoes on the given Pages so the bot receives chats. Needs pages_messaging and pages_manage_metadata (log in again via /auth/login after adding them).',
