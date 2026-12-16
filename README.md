@@ -69,7 +69,8 @@ Chipmo (3 пэйж) болон Entry Accounting пэйжийн Messenger чат�
 5. **Анхаар — Development mode:** бот зөвхөн app-д role-той (admin/developer/tester) хүмүүст хариулна. Олон нийтэд нээхийн өмнө **Business Verification** болон `pages_messaging` (Advanced Access) **App Review** шаардлагатай. Хүлээх хооронд ажилтнуудаа App roles → Testers-д нэмж туршина.
 6. **24 цагийн дүрэм:** бот зөвхөн хэрэглэгчийн мессежид `RESPONSE`-ээр хариулна; 24 цагийн дараа сурталчилгааны мессеж явуулахгүй.
 7. **Нууцлалын хуудсууд:** `/privacy`, `/data-deletion`, `/terms` (монгол, англи). App Settings → Basic дээр Privacy Policy URL, Terms URL, User data deletion URL болгон оруулна. Холбоо барих и-мэйл нь `PRIVACY_CONTACT_EMAIL` (default `info@chipmo.mn`).
-8. **Хуучин бот:** Railway дээрх тусдаа `chipmo-fb-bot` сервисийг пэйжид бүү subscribe хий — хоёр бот зэрэг хариулна.
+8. **Эхлэх үеийн шалгалт:** бот асах бүрт Chipmo, Entry пэйж тус бүрт холбогдсон app-ууд, ice breaker, greeting-ийг deploy log-д бичнэ. `BOT_ICE_BREAKERS` (JSON, жишээ нь `{"103941191433888":["RFID системийн үнэ хэд вэ?"]}`) өгвөл тэр асуултуудыг пэйжид тохируулна.
+9. **Хуучин бот:** Railway дээрх тусдаа `chipmo-fb-bot` сервисийг пэйжид бүү subscribe хий — хоёр бот зэрэг хариулна.
 
 ### Чанар
 - `npm test` — webhook гарын үсэг, давхардал, hand-off, echo-pause, лид, үнийн санал, LLM tool loop. `TEST_DATABASE_URL` өгвөл Postgres дээрх бүрэн урсгалыг мөн шалгана.

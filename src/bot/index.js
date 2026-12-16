@@ -11,6 +11,7 @@ import { createLlm } from './llm.js';
 import { createMessenger } from './messenger.js';
 import { createNotifier } from './notify.js';
 import { brandForPage } from './brands.js';
+import { checkPages } from './pagecheck.js';
 import { systemPromptFor } from './prompt.js';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
@@ -46,4 +47,5 @@ export function mountBot(app) {
     kick: worker.kick,
   }));
   console.log(`[bot] Messenger bot on (model ${config.bot.model}, hard ${config.bot.hardModel})`);
+  checkPages({ messenger: botMessenger }).catch((e) => console.error('[bot] page check failed:', e.message));
 }
