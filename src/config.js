@@ -18,6 +18,19 @@ export const config = {
   defaultTz: process.env.DEFAULT_TZ_OFFSET || '+08:00', // Ulaanbaatar
   mediaDir: process.env.MEDIA_DIR || '/data/media',
   schedulerIntervalMs: Number(process.env.SCHEDULER_INTERVAL_MS || 60_000),
+  // Messenger AI assistant (src/bot). The bot stays off until ANTHROPIC_API_KEY and MESSENGER_VERIFY_TOKEN are set.
+  bot: {
+    anthropicKey: process.env.ANTHROPIC_API_KEY || '',
+    verifyToken: process.env.MESSENGER_VERIFY_TOKEN || '',
+    model: process.env.BOT_MODEL || 'claude-haiku-5-5',
+    hardModel: process.env.BOT_MODEL_HARD || 'claude-sonnet-5-5',
+    workerIntervalMs: Number(process.env.BOT_WORKER_INTERVAL_MS || 1000),
+    pauseHours: Number(process.env.BOT_PAUSE_HOURS || 24),
+    maxUserMsgsPerDay: Number(process.env.BOT_MAX_USER_MSGS_PER_DAY || 40),
+    maxAiCallsPerDay: Number(process.env.BOT_MAX_AI_CALLS_PER_DAY || 2000),
+    telegramToken: process.env.TELEGRAM_BOT_TOKEN || '',
+    telegramChatId: process.env.TELEGRAM_CHAT_ID || '',
+  },
 };
 
 export const FB_SCOPES = [
@@ -28,4 +41,6 @@ export const FB_SCOPES = [
   'pages_read_user_content',
   'read_insights',
   'business_management',
+  'pages_messaging', // Messenger bot: send replies
+  'pages_manage_metadata', // Messenger bot: subscribe pages to the webhook
 ];

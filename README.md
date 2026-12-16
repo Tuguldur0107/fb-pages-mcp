@@ -38,6 +38,41 @@ Higgsfield (видео/зураг), ElevenLabs (дуу хоолой) MCP-тэй 
 ### 4. Claude-д нэмэх
 claude.ai → Settings → Connectors → **Add custom connector** → URL: `https://<BASE_URL>/mcp/<MCP_SECRET>`
 
+## Messenger AI туслах (src/bot)
+
+Chipmo (3 пэйж) болон Entry Accounting пэйжийн Messenger чатад AI хариулна. Брэндийг page_id-аар ялгана (`src/bot/brands.js`).
+
+- **Хариулна:** мэдлэгийн сан `kb/chipmo/*.md`, `kb/entry/*.md` бүхэлдээ system prompt-д ордог, prompt caching асаалттай. Үндсэн загвар `BOT_MODEL` (Haiku 5.5); хэцүү асуултад бот `think_harder` дуудаж `BOT_MODEL_HARD` (Sonnet 5.5) руу шилжинэ. Сүүлийн 20 мессежийг харна.
+- **Лид:** `save_lead` → `bot_leads` хүснэгт + Telegram мэдэгдэл.
+- **Хүнд шилжүүлэх:** `handoff_to_human` → тухайн ярианд бот 24 цаг дуугүй, Telegram мэдэгдэл. Пэйжийн админ гараар хариулбал (өөр app-ын echo) бот мөн 24 цаг дуугүй болно.
+- **Үнийн санал (Chipmo):** `send_price_offer` → `assets/bizpro/` доторх 11 зургийг дарааллаар нь илгээнэ (нэг хэрэглэгчид 7 хоногт нэг удаа). Зургууд `https://<BASE_URL>/media/bizpro/chipmo-une-sanal-01.png` … `-11.png` хаягаар нээлттэй.
+- **Урсгал:** `POST /webhooks/messenger` гарын үсгийг (`X-Hub-Signature-256`, `FB_APP_SECRET`) шалгаад шууд 200 буцаана → event бүр `jobs` хүснэгтэд `kind='bot_reply'` (message.mid-ээр давхардал шүүнэ) → 1 секунд тутмын тусдаа worker хариулна. 60 секундын нийтлэх scheduler bot_reply-д хүрэхгүй.
+- **Хязгаар:** нэг хэрэглэгч өдөрт 40 мессеж, өдөрт нийт 2000 AI дуудлага (env-ээр өөрчилнө).
+
+### MCP tool-ууд (Claude чатаас)
+| Tool | Юу хийх |
+|---|---|
+| `list_conversations`, `get_conversation` | Чатууд, мессежүүд |
+| `bot_pause`, `bot_resume` | Тухайн чатад ботыг зогсоох / сэргээх |
+| `list_leads` | Цуглуулсан лидүүд |
+| `bot_reply_manual` | Пэйжийн нэрээр гараар хариулах (сүүлийн мессежээс 24 цагийн дотор), ботыг 24 цаг зогсооно |
+| `bot_subscribe_page` | Пэйжийг webhook-д бүртгэх (`messages, messaging_postbacks, message_echoes`) |
+
+### Тохиргоо (кодоос гадуур)
+1. **Railway variables:** `ANTHROPIC_API_KEY`, `MESSENGER_VERIFY_TOKEN` (урт санамсаргүй мөр), хүсвэл `BOT_MODEL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`. `FB_APP_SECRET` аль хэдийн байгаа. Эхний хоёр байхгүй бол бот унтраалттай.
+2. **Эрх:** `FB_SCOPES`-д `pages_messaging`, `pages_manage_metadata` нэмэгдсэн. Deploy болсны дараа `/auth/status?key=<MCP_SECRET>` → **Connect with Facebook**-оор дахин нэвтэрч token-оо шинэчилнэ (эрх асуухад зөвшөөрнө).
+3. **Meta app → Messenger → Webhooks:** Callback URL `https://<BASE_URL>/webhooks/messenger`, Verify token = `MESSENGER_VERIFY_TOKEN`. Талбарууд: `messages`, `messaging_postbacks`, `message_echoes`.
+4. **Пэйж бүрийг бүртгэх:** Claude-оос `bot_subscribe_page` (`["all"]` эсвэл пэйжүүдийн нэр).
+5. **Анхаар — Development mode:** бот зөвхөн app-д role-той (admin/developer/tester) хүмүүст хариулна. Олон нийтэд нээхийн өмнө **Business Verification** болон `pages_messaging` (Advanced Access) **App Review** шаардлагатай. Хүлээх хооронд ажилтнуудаа App roles → Testers-д нэмж туршина.
+6. **24 цагийн дүрэм:** бот зөвхөн хэрэглэгчийн мессежид `RESPONSE`-ээр хариулна; 24 цагийн дараа сурталчилгааны мессеж явуулахгүй.
+7. **Хуучин бот:** Railway дээрх тусдаа `chipmo-fb-bot` сервисийг пэйжид бүү subscribe хий — хоёр бот зэрэг хариулна.
+
+### Чанар
+- `npm test` — webhook гарын үсэг, давхардал, hand-off, echo-pause, лид, үнийн санал, LLM tool loop. `TEST_DATABASE_URL` өгвөл Postgres дээрх бүрэн урсгалыг мөн шалгана.
+- `ANTHROPIC_API_KEY=... npm run eval [-- chipmo|entry]` — `evals/*.jsonl` (брэнд тус бүрт 30+ асуулт: хариулах / лид / хүнд шилжүүлэх / үнийн санал) бодит загвар дээр ажиллаж pass/fail тайлан гаргана.
+- Бүх яриа `bot_messages`-д хадгалагдана. Долоо хоног бүр муу хариултыг `kb/`-д нэмж, eval-д асуулт нэмнэ.
+- `kb/` доторх `[ЛИЛ ШАЛГАНА]` тэмдэгтэй мөрийг бот хэрэглэгчид хэлэхгүй — баталгаажуулаад тэмдгийг арилгана.
+
 ## Аюулгүй байдал
 - MCP URL дотор нууц түлхүүр бий — URL-ыг хэнд ч бүү өг. Алдагдвал `MCP_SECRET`-ийг солиод connector-оо шинэчил.
 - Page token-ууд AES-256-GCM-ээр шифрлэгдэж Postgres-д хадгалагдана.

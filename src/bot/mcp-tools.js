@@ -1,0 +1,90 @@
+// MCP tools to watch and steer the Messenger bot from Claude chat.
+import { z } from 'zod';
+import { botStore, botMessenger } from './index.js';
+import { config } from '../config.js';
+
+const HOUR = 3600_000;
+
+export function registerBotTools(server, { wrap, resolvePages }) {
+  server.registerTool('list_conversations', {
+    title: 'List Messenger bot conversations',
+    description: 'Recent Messenger chats the bot has seen, newest first, with status (bot | human) and the last message.',
+    inputSchema: {
+      page: z.string().optional().describe('Page id or name to filter by'),
+      status: z.enum(['bot', 'human']).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    },
+    annotations: { readOnlyHint: true },
+  }, wrap(async ({ page, status, limit = 20 }) => {
+    const pageId = page ? (await resolvePages([page]))[0].id : null;
+    return { conversations: await botStore.listConversations({ pageId, status, limit }) };
+  }));
+
+  server.registerTool('get_conversation', {
+    title: 'Read one Messenger conversation',
+    description: 'Messages of one conversation (user, assistant, staff), oldest first.',
+    inputSchema: { conversation_id: z.number().int(), limit: z.number().int().min(1).max(200).optional() },
+    annotations: { readOnlyHint: true },
+  }, wrap(async ({ conversation_id, limit = 50 }) => {
+    const conversation = await botStore.getConversation(conversation_id);
+    if (!conversation) throw new Error(`Conversation ${conversation_id} not found`);
+    return { conversation, messages: await botStore.recentMessages(conversation_id, limit) };
+  }));
+
+  server.registerTool('bot_pause', {
+    title: 'Pause the bot in one conversation',
+    description: 'Stop the bot answering this chat (a person takes over) for the given hours (default 24).',
+    inputSchema: { conversation_id: z.number().int(), hours: z.number().min(1).max(720).optional() },
+  }, wrap(async ({ conversation_id, hours = config.bot.pauseHours }) => {
+    const until = new Date(Date.now() + hours * HOUR);
+    await botStore.setStatus(conversation_id, 'human', until);
+    return { conversation_id, status: 'human', paused_until: until.toISOString() };
+  }));
+
+  server.registerTool('bot_resume', {
+    title: 'Resume the bot in one conversation',
+    description: 'Let the bot answer this chat again.',
+    inputSchema: { conversation_id: z.number().int() },
+  }, wrap(async ({ conversation_id }) => {
+    await botStore.setStatus(conversation_id, 'bot', null);
+    return { conversation_id, status: 'bot' };
+  }));
+
+  server.registerTool('list_leads', {
+    title: 'List leads collected by the bot',
+    description: 'Leads (name, phone, company, need) saved by the Messenger bot, newest first.',
+    inputSchema: { brand: z.enum(['chipmo', 'entry']).optional(), limit: z.number().int().min(1).max(200).optional() },
+    annotations: { readOnlyHint: true },
+  }, wrap(async ({ brand, limit = 50 }) => ({ leads: await botStore.listLeads({ brand, limit }) })));
+
+  server.registerTool('bot_reply_manual', {
+    title: 'Send a manual reply in a Messenger conversation',
+    description: 'Sends this exact text to the customer as the Page, and pauses the bot in that chat for 24 hours. Only within 24 hours of the customer\'s last message (Messenger policy).',
+    inputSchema: { conversation_id: z.number().int(), text: z.string().min(1).max(2000) },
+  }, wrap(async ({ conversation_id, text }) => {
+    const c = await botStore.getConversation(conversation_id);
+    if (!c) throw new Error(`Conversation ${conversation_id} not found`);
+    const last = await botStore.lastUserMessageAt(conversation_id);
+    if (!last || Date.now() - new Date(last).getTime() > 24 * HOUR) {
+      throw new Error('The customer last wrote more than 24 hours ago; Messenger policy does not allow a normal reply now.');
+    }
+    await botMessenger.sendText(c.page_id, c.psid, text);
+    await botStore.addMessage(conversation_id, 'staff', text);
+    const until = new Date(Date.now() + config.bot.pauseHours * HOUR);
+    await botStore.setStatus(conversation_id, 'human', until);
+    return { sent: true, conversation_id, bot_paused_until: until.toISOString() };
+  }));
+
+  server.registerTool('bot_subscribe_page', {
+    title: 'Subscribe Pages to the Messenger webhook',
+    description: 'Subscribes the app to messages, messaging_postbacks and message_echoes on the given Pages so the bot receives chats. Needs pages_messaging and pages_manage_metadata (log in again via /auth/login after adding them).',
+    inputSchema: { pages: z.array(z.string()).min(1).describe('Page ids or names, or ["all"]') },
+  }, wrap(async ({ pages }) => {
+    const out = [];
+    for (const p of await resolvePages(pages)) {
+      try { out.push({ page: p.name, page_id: p.id, ok: true, ...(await botMessenger.subscribePage(p.id)) }); }
+      catch (e) { out.push({ page: p.name, page_id: p.id, ok: false, error: e.message }); }
+    }
+    return { results: out };
+  }));
+}

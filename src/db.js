@@ -28,6 +28,47 @@ export async function migrate() {
       updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS jobs_due_idx ON jobs (status, run_at);
+
+    -- Messenger AI assistant (src/bot)
+    CREATE UNIQUE INDEX IF NOT EXISTS jobs_bot_mid_uq ON jobs ((payload->>'mid')) WHERE kind = 'bot_reply';
+    CREATE TABLE IF NOT EXISTS bot_conversations (
+      id            BIGSERIAL PRIMARY KEY,
+      page_id       TEXT NOT NULL,
+      psid          TEXT NOT NULL,
+      brand         TEXT NOT NULL,
+      status        TEXT NOT NULL DEFAULT 'bot',   -- bot | human
+      paused_until  TIMESTAMPTZ,
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (page_id, psid)
+    );
+    CREATE TABLE IF NOT EXISTS bot_messages (
+      id               BIGSERIAL PRIMARY KEY,
+      conversation_id  BIGINT NOT NULL REFERENCES bot_conversations(id),
+      role             TEXT NOT NULL,              -- user | assistant | staff | system
+      text             TEXT NOT NULL,
+      mid              TEXT UNIQUE,
+      model            TEXT,
+      input_tokens     INT,
+      output_tokens    INT,
+      created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS bot_messages_conv_idx ON bot_messages (conversation_id, id);
+    CREATE TABLE IF NOT EXISTS bot_leads (
+      id          BIGSERIAL PRIMARY KEY,
+      page_id     TEXT NOT NULL,
+      psid        TEXT NOT NULL,
+      brand       TEXT NOT NULL,
+      name        TEXT,
+      phone       TEXT,
+      company     TEXT,
+      need        TEXT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS bot_assets (
+      key            TEXT PRIMARY KEY,             -- page_id:file:sha1 -> reusable Messenger attachment_id
+      attachment_id  TEXT NOT NULL,
+      created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
   `);
 }
 
