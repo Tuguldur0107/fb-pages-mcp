@@ -55,6 +55,14 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
     // second message while paused is stored but not answered
     const r = await handleEvent({ ...ev, mid: 'm2', text: 'Хэзээ?' }, deps);
     assert.equal(r.skipped, 'paused');
+    // privacy request: delete everything about this customer
+    const { rows: [{ id: convId }] } = await pool.query('SELECT id::int AS id FROM bot_conversations');
+    const del = await store.deleteUserData(convId);
+    assert.equal(del.leads, 1);
+    assert.ok(del.messages >= 2);
+    for (const t of ['bot_conversations', 'bot_messages', 'bot_leads']) {
+      assert.equal(Number((await pool.query(`SELECT count(*) AS n FROM ${t}`)).rows[0].n), 0, t);
+    }
   } finally {
     await pool.end();
   }

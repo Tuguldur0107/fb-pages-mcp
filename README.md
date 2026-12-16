@@ -57,6 +57,7 @@ Chipmo (3 пэйж) болон Entry Accounting пэйжийн Messenger чат�
 | `list_leads` | Цуглуулсан лидүүд |
 | `bot_reply_manual` | Пэйжийн нэрээр гараар хариулах (сүүлийн мессежээс 24 цагийн дотор), ботыг 24 цаг зогсооно |
 | `bot_subscribe_page` | Пэйжийг webhook-д бүртгэх (`messages, messaging_postbacks, message_echoes`) |
+| `bot_delete_user_data` | Хэрэглэгчийн хүсэлтээр түүний чат, мессеж, лидийг бүрмөсөн устгах |
 
 ### Тохиргоо (кодоос гадуур)
 1. **Railway variables:** `ANTHROPIC_API_KEY`, `MESSENGER_VERIFY_TOKEN` (урт санамсаргүй мөр), хүсвэл `BOT_MODEL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`. `FB_APP_SECRET` аль хэдийн байгаа. Эхний хоёр байхгүй бол бот унтраалттай.
@@ -65,7 +66,8 @@ Chipmo (3 пэйж) болон Entry Accounting пэйжийн Messenger чат�
 4. **Пэйж бүрийг бүртгэх:** Claude-оос `bot_subscribe_page` (`["all"]` эсвэл пэйжүүдийн нэр).
 5. **Анхаар — Development mode:** бот зөвхөн app-д role-той (admin/developer/tester) хүмүүст хариулна. Олон нийтэд нээхийн өмнө **Business Verification** болон `pages_messaging` (Advanced Access) **App Review** шаардлагатай. Хүлээх хооронд ажилтнуудаа App roles → Testers-д нэмж туршина.
 6. **24 цагийн дүрэм:** бот зөвхөн хэрэглэгчийн мессежид `RESPONSE`-ээр хариулна; 24 цагийн дараа сурталчилгааны мессеж явуулахгүй.
-7. **Хуучин бот:** Railway дээрх тусдаа `chipmo-fb-bot` сервисийг пэйжид бүү subscribe хий — хоёр бот зэрэг хариулна.
+7. **Нууцлалын хуудсууд:** `/privacy`, `/data-deletion`, `/terms` (монгол, англи). App Settings → Basic дээр Privacy Policy URL, Terms URL, User data deletion URL болгон оруулна. Холбоо барих и-мэйл нь `PRIVACY_CONTACT_EMAIL` (default `info@chipmo.mn`).
+8. **Хуучин бот:** Railway дээрх тусдаа `chipmo-fb-bot` сервисийг пэйжид бүү subscribe хий — хоёр бот зэрэг хариулна.
 
 ### Чанар
 - `npm test` — webhook гарын үсэг, давхардал, hand-off, echo-pause, лид, үнийн санал, LLM tool loop. `TEST_DATABASE_URL` өгвөл Postgres дээрх бүрэн урсгалыг мөн шалгана.

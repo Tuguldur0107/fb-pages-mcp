@@ -75,6 +75,15 @@ export function createPgStore(pool) {
       );
       return rows;
     },
+    async deleteUserData(convId) {
+      const c = await one(`SELECT page_id, psid FROM bot_conversations WHERE id=$1`, [convId]);
+      if (!c) return null;
+      const m = await pool.query(`DELETE FROM bot_messages WHERE conversation_id=$1`, [convId]);
+      const l = await pool.query(`DELETE FROM bot_leads WHERE page_id=$1 AND psid=$2`, [c.page_id, c.psid]);
+      await pool.query(`DELETE FROM jobs WHERE kind='bot_reply' AND payload->>'psid'=$1`, [c.psid]);
+      await pool.query(`DELETE FROM bot_conversations WHERE id=$1`, [convId]);
+      return { messages: m.rowCount, leads: l.rowCount };
+    },
     async listLeads({ brand, limit }) {
       const { rows } = await pool.query(
         `SELECT id::int AS id, page_id, psid, brand, name, phone, company, need, created_at FROM bot_leads
