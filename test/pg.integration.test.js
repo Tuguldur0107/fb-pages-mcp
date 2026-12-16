@@ -1,0 +1,61 @@
+// Runs only with TEST_DATABASE_URL (a throwaway Postgres). Exercises the real SQL: migrations,
+// enqueue dedupe, worker claim, handler with the pg store, handoff pause, leads.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fakeMessenger, fakeNotify, scriptedLlm } from './helpers.js';
+
+const url = process.env.TEST_DATABASE_URL;
+
+test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST_DATABASE_URL to run' }, async () => {
+  process.env.DATABASE_URL = url;
+  process.env.MCP_SECRET ||= 'test-secret';
+  process.env.TOKEN_ENC_KEY ||= '0'.repeat(64);
+  const { pool, migrate, upsertPage } = await import('../src/db.js');
+  const { createPgStore } = await import('../src/bot/store.js');
+  const { startBotWorker } = await import('../src/bot/worker.js');
+  const { handleEvent } = await import('../src/bot/handler.js');
+  const { brandForPage } = await import('../src/bot/brands.js');
+  try {
+    await pool.query('DROP TABLE IF EXISTS bot_messages, bot_leads, bot_assets, bot_conversations, jobs, pages CASCADE');
+    await migrate();
+    await migrate(); // idempotent
+    const PAGE = '103941191433888';
+    await upsertPage({ id: PAGE, name: 'Chipmo', category: 'x', token: 'page-token' });
+    const store = createPgStore(pool);
+    const ev = { type: 'message', page_id: PAGE, psid: 'U1', mid: 'm1', text: 'Гомдолтой байна' };
+    assert.equal(await store.enqueue(PAGE, ev), true);
+    assert.equal(await store.enqueue(PAGE, ev), false, 'same mid is queued once');
+
+    const deps = {
+      store, llm: scriptedLlm([{ text: '', actions: [{ name: 'save_lead', input: { need: 'гомдол', phone: '9911' } }, { name: 'handoff_to_human', input: { reason: 'гомдол' } }] }]),
+      messenger: fakeMessenger(), notify: fakeNotify(), brandForPage, systemPromptFor: () => 'S', appId: 'APP', assetsDir: '/a',
+      pauseHours: 24, maxUserMsgsPerDay: 40, maxAiCallsPerDay: 100, historyTurns: 20,
+    };
+    const worker = startBotWorker({ pool, process: (e) => handleEvent(e, deps), intervalMs: 60_000 });
+    worker.kick();
+    for (let i = 0; i < 50; i++) {
+      const { rows } = await pool.query(`SELECT status FROM jobs WHERE kind='bot_reply'`);
+      if (rows[0]?.status === 'done') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    worker.stop();
+    const { rows: jobs } = await pool.query(`SELECT status, error FROM jobs WHERE kind='bot_reply'`);
+    assert.equal(jobs[0].status, 'done', jobs[0].error || '');
+    const { rows: [conv] } = await pool.query('SELECT status, paused_until FROM bot_conversations');
+    assert.equal(conv.status, 'human');
+    assert.ok(new Date(conv.paused_until) > new Date(Date.now() + 23 * 3600_000));
+    const { rows: msgs } = await pool.query('SELECT role, text, model FROM bot_messages ORDER BY id');
+    assert.deepEqual(msgs.map((m) => m.role), ['user', 'assistant']);
+    assert.equal(msgs[1].model, 'test-model');
+    const { rows: leads } = await pool.query('SELECT brand, phone, need FROM bot_leads');
+    assert.deepEqual(leads, [{ brand: 'chipmo', phone: '9911', need: 'гомдол' }]);
+    // the 60 s publishing scheduler must not pick up bot jobs
+    const { listJobs } = await import('../src/scheduler.js');
+    assert.equal((await listJobs({})).length, 0);
+    // second message while paused is stored but not answered
+    const r = await handleEvent({ ...ev, mid: 'm2', text: 'Хэзээ?' }, deps);
+    assert.equal(r.skipped, 'paused');
+  } finally {
+    await pool.end();
+  }
+});

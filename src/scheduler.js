@@ -15,7 +15,7 @@ async function claimDueJobs(limit = 5) {
   const { rows } = await pool.query(
     `UPDATE jobs SET status='running', attempts=attempts+1, updated_at=now()
      WHERE id IN (
-       SELECT id FROM jobs WHERE status='pending' AND run_at <= now()
+       SELECT id FROM jobs WHERE status='pending' AND run_at <= now() AND kind <> 'bot_reply'
        ORDER BY run_at LIMIT $1 FOR UPDATE SKIP LOCKED)
      RETURNING id, kind, page_id, payload`,
     [limit],
@@ -27,7 +27,7 @@ async function tick() {
   // A job left "running" by a crash is not retried automatically: it may already be live on Facebook.
   await pool.query(
     `UPDATE jobs SET status='failed', error='Interrupted while publishing; check the Page before retrying', updated_at=now()
-     WHERE status='running' AND updated_at < now() - interval '15 minutes'`,
+     WHERE status='running' AND kind <> 'bot_reply' AND updated_at < now() - interval '15 minutes'`,
   );
   for (const job of await claimDueJobs()) {
     try {
@@ -62,7 +62,7 @@ export async function listJobs({ status, limit = 50 }) {
   const { rows } = await pool.query(
     `SELECT j.id::int AS id, j.kind, j.page_id, p.name AS page_name, j.run_at, j.status, j.error, j.result, j.payload
      FROM jobs j JOIN pages p ON p.id=j.page_id
-     WHERE ($1::text IS NULL OR j.status=$1) ORDER BY j.run_at DESC LIMIT $2`,
+     WHERE j.kind <> 'bot_reply' AND ($1::text IS NULL OR j.status=$1) ORDER BY j.run_at DESC LIMIT $2`,
     [status || null, limit],
   );
   return rows;

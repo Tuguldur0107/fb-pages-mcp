@@ -10,6 +10,7 @@ import { composeVideo } from './media.js';
 import { listJobs, cancelJob } from './scheduler.js';
 import { parseTime, fmtLocal } from './time.js';
 import { config } from './config.js';
+import { registerBotTools } from './bot/mcp-tools.js';
 
 const ok = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 const fail = (e) => ({ isError: true, content: [{ type: 'text', text: `Error: ${e.message}` }] });
@@ -261,6 +262,8 @@ export function buildMcpServer() {
     const p = await onePage(a.page);
     return replyComment(p.id, a.comment_id, a.message);
   }));
+
+  registerBotTools(server, { wrap, resolvePages });
 
   return server;
 }

@@ -8,6 +8,7 @@ import { startScheduler } from './scheduler.js';
 import { ensureMediaDir } from './media.js';
 import { signState, verifyState, safeEqual } from './crypto.js';
 import { exchangeCode, longLivedUserToken, fetchUserPages } from './graph.js';
+import { mountBot } from './bot/index.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -100,6 +101,7 @@ async function main() {
   await migrate();
   await ensureMediaDir();
   startScheduler();
+  mountBot(app);
   app.listen(config.port, () => console.log(`fb-pages-mcp listening on :${config.port}`));
 }
 
