@@ -86,6 +86,30 @@ export function registerBotTools(server, { wrap, resolvePages }) {
     return { deleted: true, conversation_id, ...r };
   }));
 
+  server.registerTool('bot_page_diagnostics', {
+    title: 'Check a Page\'s Messenger setup',
+    description: 'Lists every app subscribed to the Page\'s webhooks (another bot here can take messages away from ours) and the Page\'s Messenger profile: ice breakers (suggested first questions), greeting and Get Started button.',
+    inputSchema: { pages: z.array(z.string()).min(1).describe('Page ids or names, or ["all"]') },
+    annotations: { readOnlyHint: true },
+  }, wrap(async ({ pages }) => {
+    const out = [];
+    for (const p of await resolvePages(pages)) out.push({ page: p.name, page_id: p.id, ...(await botMessenger.diagnose(p.id)) });
+    return { results: out };
+  }));
+
+  server.registerTool('bot_set_ice_breakers', {
+    title: 'Set the suggested first questions in Messenger',
+    description: 'Replaces the ice breakers (up to 4 questions shown to people who open a new chat with the Page). Pass an empty list to remove them. Visible to customers; confirm the wording with the user first.',
+    inputSchema: {
+      page: z.string().describe('Page id or name'),
+      questions: z.array(z.string().min(1).max(80)).max(4),
+    },
+  }, wrap(async ({ page, questions }) => {
+    const [p] = await resolvePages([page]);
+    await botMessenger.setIceBreakers(p.id, questions);
+    return { page: p.name, ice_breakers: questions, ...(await botMessenger.diagnose(p.id)) };
+  }));
+
   server.registerTool('bot_subscribe_page', {
     title: 'Subscribe Pages to the Messenger webhook',
     description: 'Subscribes the app to messages, messaging_postbacks and message_echoes on the given Pages so the bot receives chats. Needs pages_messaging and pages_manage_metadata (log in again via /auth/login after adding them).',

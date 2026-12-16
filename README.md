@@ -57,6 +57,8 @@ Chipmo (3 пэйж) болон Entry Accounting пэйжийн Messenger чат�
 | `list_leads` | Цуглуулсан лидүүд |
 | `bot_reply_manual` | Пэйжийн нэрээр гараар хариулах (сүүлийн мессежээс 24 цагийн дотор), ботыг 24 цаг зогсооно |
 | `bot_subscribe_page` | Пэйжийг webhook-д бүртгэх (`messages, messaging_postbacks, message_echoes`) |
+| `bot_page_diagnostics` | Пэйжид холбогдсон бүх app, ice breaker, greeting-ийг харуулах |
+| `bot_set_ice_breakers` | Messenger-ийн санал болгох эхний асуултуудыг солих / устгах |
 | `bot_delete_user_data` | Хэрэглэгчийн хүсэлтээр түүний чат, мессеж, лидийг бүрмөсөн устгах |
 
 ### Тохиргоо (кодоос гадуур)
