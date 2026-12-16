@@ -34,7 +34,41 @@ export function createMessenger({ graphVersion, getPageToken, store, fetchImpl =
     return data;
   }
 
+  async function req(pageId, method, pathPart, { query = {}, body } = {}) {
+    const token = await getPageToken(pageId);
+    const qs = new URLSearchParams({ ...query, access_token: token });
+    const init = { method };
+    if (body) { init.headers = { 'Content-Type': 'application/json' }; init.body = JSON.stringify(body); }
+    const res = await fetchImpl(`${base()}/${pathPart}?${qs}`, init);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      const e = data.error || {};
+      throw new Error(`Graph ${method} ${pathPart} failed (HTTP ${res.status}, code ${e.code ?? '?'}): ${e.message || 'unknown error'}`);
+    }
+    return data;
+  }
+
   return {
+    /** Apps subscribed to the Page's webhooks, and the Page's Messenger profile (ice breakers, greeting, get started). */
+    async diagnose(pageId) {
+      const out = {};
+      try {
+        const apps = await req(pageId, 'GET', `${pageId}/subscribed_apps`);
+        out.subscribed_apps = (apps.data || []).map((a) => ({ id: a.id, name: a.name, fields: a.subscribed_fields }));
+      } catch (e) { out.subscribed_apps_error = e.message; }
+      try {
+        const prof = await req(pageId, 'GET', 'me/messenger_profile', { query: { fields: 'ice_breakers,greeting,get_started,persistent_menu' } });
+        out.messenger_profile = prof.data?.[0] || {};
+      } catch (e) { out.messenger_profile_error = e.message; }
+      return out;
+    },
+    /** Replace the Page's ice breakers (conversation starters). Empty list removes them. */
+    async setIceBreakers(pageId, questions) {
+      if (!questions.length) return req(pageId, 'DELETE', 'me/messenger_profile', { body: { fields: ['ice_breakers'] } });
+      return req(pageId, 'POST', 'me/messenger_profile', {
+        body: { ice_breakers: [{ locale: 'default', call_to_actions: questions.map((q, i) => ({ question: q, payload: `ICE_${i + 1}` })) }] },
+      });
+    },
     async typing(pageId, psid) {
       await call(pageId, `${pageId}/messages`, { recipient: { id: psid }, sender_action: 'typing_on' }).catch(() => undefined);
     },

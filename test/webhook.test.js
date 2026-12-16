@@ -60,3 +60,23 @@ test('HTTP: verify handshake, bad signature 401, good one 200 + queued once (mid
     assert.equal(kicks, 1);
   } finally { srv.close(); }
 });
+
+test('messenger diagnose and ice breakers call the right Graph endpoints', async () => {
+  const { createMessenger } = await import('../src/bot/messenger.js');
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method, body: init.body });
+    if (String(url).includes('subscribed_apps')) return new Response(JSON.stringify({ data: [{ id: '1', name: 'Other bot', subscribed_fields: ['messages'] }] }));
+    return new Response(JSON.stringify({ data: [{ ice_breakers: [] }], result: 'success' }));
+  };
+  const m = createMessenger({ graphVersion: 'v99.0', getPageToken: async () => 'TOKEN', store: {}, fetchImpl });
+  const d = await m.diagnose('P1');
+  assert.deepEqual(d.subscribed_apps, [{ id: '1', name: 'Other bot', fields: ['messages'] }]);
+  await m.setIceBreakers('P1', ['Үнэ хэд вэ?']);
+  const post = calls.find((c) => c.method === 'POST');
+  assert.match(post.url, /me\/messenger_profile/);
+  assert.equal(JSON.parse(post.body).ice_breakers[0].call_to_actions[0].question, 'Үнэ хэд вэ?');
+  await m.setIceBreakers('P1', []);
+  const del = calls.find((c) => c.method === 'DELETE');
+  assert.deepEqual(JSON.parse(del.body), { fields: ['ice_breakers'] });
+});
