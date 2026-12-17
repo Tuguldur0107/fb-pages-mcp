@@ -26,6 +26,18 @@ export const TOOLS = {
       required: ['reason'],
     },
   },
+  note_unknown_question: {
+    name: 'note_unknown_question',
+    description: 'Record a customer question that the knowledge does not answer, so staff can add the answer to the knowledge. Call it whenever you could not answer from the knowledge, together with your reply.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'The customer question, short, in Mongolian' },
+        missing: { type: 'string', description: 'What information was missing, one short line in Mongolian' },
+      },
+      required: ['question'],
+    },
+  },
   send_price_offer: {
     name: 'send_price_offer',
     description: 'Send all 11 price-offer images (packages, software, tags, devices) after your text reply.',
@@ -39,7 +51,7 @@ export const TOOLS = {
 };
 
 export function toolsFor(brand, { allowThinkHarder }) {
-  const list = [TOOLS.save_lead, TOOLS.handoff_to_human];
+  const list = [TOOLS.save_lead, TOOLS.handoff_to_human, TOOLS.note_unknown_question];
   if (brand.priceOffer) list.push(TOOLS.send_price_offer);
   if (allowThinkHarder) list.push(TOOLS.think_harder);
   return list;

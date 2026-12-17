@@ -39,7 +39,7 @@ export function mountBot(app) {
   const deps = {
     store: botStore, llm, messenger: botMessenger, notify: botNotify, brandForPage, systemPromptFor,
     appId: config.fbAppId, assetsDir: ASSETS_DIR, pauseHours: config.bot.pauseHours, autoPriceOffer: config.bot.autoPriceOffer,
-    maxUserMsgsPerDay: config.bot.maxUserMsgsPerDay, maxAiCallsPerDay: config.bot.maxAiCallsPerDay, historyTurns: 20,
+    maxUserMsgsPerDay: config.bot.maxUserMsgsPerDay, maxAiCallsPerDay: config.bot.maxAiCallsPerDay, dailyCostUsd: config.bot.dailyCostUsd, tzOffsetMinutes: config.bot.tzOffsetMinutes, historyTurns: 20,
   };
   const worker = startBotWorker({ pool, process: (ev) => handleEvent(ev, deps), intervalMs: config.bot.workerIntervalMs, notify: botNotify });
   app.use(createWebhookRouter({

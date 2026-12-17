@@ -61,6 +61,15 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
     const daily = await store.daily(7, 480);
     assert.equal(daily.length, 1);
     assert.ok(daily[0].user_messages >= 2);
+    const yesterday = await store.stats(new Date(Date.now() - 48 * 3600_000), new Date(Date.now() - 24 * 3600_000));
+    assert.equal(yesterday.user_messages, 0);
+    assert.equal((await store.dailyUsage(7, 480)).length >= 1, true);
+    const evs = await store.listEvents({ kinds: ['handoff'], resolved: false });
+    assert.equal(evs.length, 1);
+    assert.equal(evs[0].detail, 'гомдол');
+    assert.equal(await store.resolveEvent(evs[0].id), true);
+    assert.equal((await store.listEvents({ kinds: ['handoff'], resolved: true })).length, 1);
+    assert.equal(await store.hasEventSince('handoff', new Date(Date.now() - 3600_000)), true);
     const usage = await store.usageByModel(new Date(Date.now() - 3600_000));
     assert.ok(usage.length >= 1 && typeof usage[0].input_tokens === 'number' && usage[0].calls >= 1, JSON.stringify(usage));
     // privacy request: delete everything about this customer

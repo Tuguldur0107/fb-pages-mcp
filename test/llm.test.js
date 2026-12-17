@@ -20,7 +20,7 @@ test('request shape: default model, cached system prompt, brand tools', async ()
   assert.equal(out.text, 'Сайн уу');
   assert.equal(c.reqs[0].model, 'claude-haiku-5-5');
   assert.deepEqual(c.reqs[0].system[0].cache_control, { type: 'ephemeral' });
-  assert.deepEqual(c.reqs[0].tools.map((t) => t.name), ['save_lead', 'handoff_to_human', 'send_price_offer', 'think_harder']);
+  assert.deepEqual(c.reqs[0].tools.map((t) => t.name), ['save_lead', 'handoff_to_human', 'note_unknown_question', 'send_price_offer', 'think_harder']);
   const c2 = fakeClient([msg([{ type: 'text', text: 'x' }])]);
   await createLlm({ model: 'm', hardModel: 'h', client: c2 }).respond({ system: 'S', brand: entry, history: [{ role: 'user', text: 'hi' }] });
   assert.ok(!c2.reqs[0].tools.some((t) => t.name === 'send_price_offer'));

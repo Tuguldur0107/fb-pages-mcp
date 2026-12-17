@@ -124,3 +124,27 @@ test('autoPriceOffer: first message of a new chipmo chat gets the 11 images, lat
   assert.equal(e.messenger.sent.filter((x) => x.type === 'image').length, 0);
   assert.equal(e.llm.calls[0].system, 'prompt:entry');
 });
+
+test('daily cost cap: no AI call, customer told a manager will answer, chat handed to staff, one alert per day', async () => {
+  const d = deps([{ text: 'should not be used' }], { dailyCostUsd: 1 });
+  const conv = await d.store.conversation(CHIPMO, 'OLD', 'chipmo');
+  // $2 spent earlier today on Sonnet (100k in = $0.20, 180k out = $1.80)
+  await d.store.addMessage(conv.id, 'assistant', 'x', { model: 'claude-sonnet-5-5', inputTokens: 100_000, outputTokens: 180_000 });
+  const r = await handleEvent(msg('m1', 'Сайн уу'), d);
+  assert.equal(r.skipped, 'ai daily cap');
+  assert.equal(d.llm.calls.length, 0);
+  assert.deepEqual(d.messenger.sent, [{ type: 'text', psid: 'U1', text: HANDOFF_TEXT }]);
+  assert.equal(d.store.s.convs.find((c) => c.psid === 'U1').status, 'human');
+  await handleEvent(msg('m2', 'Hi', CHIPMO, 'U2'), d);
+  assert.equal(d.notify.notes.filter((n) => /зардлын хязгаар/.test(n) && /⚠️/.test(n)).length, 1, 'cap alert once per day');
+  assert.equal(d.store.s.events.filter((e) => e.kind === 'cap').length, 2);
+});
+
+test('unknown questions and handoffs are recorded for the dashboard', async () => {
+  const d = deps([{ text: 'Энэ талаар мэдээлэл алга, менежер холбогдоно.', actions: [
+    { name: 'note_unknown_question', input: { question: 'Ажлын цаг?', missing: 'Ажлын цагийн мэдээлэл' } },
+    { name: 'handoff_to_human', input: { reason: 'мэдэхгүй асуулт' } }] }]);
+  await handleEvent(msg('m1', 'Та нар хэдэн цагт ажилладаг вэ?'), d);
+  const ev = d.store.s.events.map((e) => [e.kind, e.question, e.detail]);
+  assert.deepEqual(ev, [['unknown', 'Ажлын цаг?', 'Ажлын цагийн мэдээлэл'], ['handoff', 'Та нар хэдэн цагт ажилладаг вэ?', 'мэдэхгүй асуулт']]);
+});
