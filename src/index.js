@@ -7,7 +7,7 @@ import { buildMcpServer } from './mcp.js';
 import { startScheduler } from './scheduler.js';
 import { ensureMediaDir } from './media.js';
 import { signState, verifyState, safeEqual } from './crypto.js';
-import { exchangeCode, longLivedUserToken, fetchUserPages } from './graph.js';
+import { exchangeCode, longLivedUserToken, fetchUserPages, fetchMe } from './graph.js';
 import { mountBot, botStore, botMessenger, botActions, botSettings, botNotify } from './bot/index.js';
 import { createAdminRouter } from './admin.js';
 import { mountLegal } from './legal.js';
@@ -110,6 +110,12 @@ async function main() {
     sessionKey: Buffer.from(config.tokenEncKey, 'hex'),
     store: botStore, messenger: botMessenger, actions: botActions, settings: botSettings, notify: botNotify, listPages,
     appId: config.fbAppId,
+    publicBase: config.baseUrl,
+    fbLogin: config.fbAppId && config.fbAppSecret ? {
+      appId: config.fbAppId, graphVersion: config.graphVersion,
+      exchange: (code, redirectUri) => exchangeCode(code, redirectUri),
+      me: (token) => fetchMe(token),
+    } : null,
     tzOffsetMinutes: config.bot.tzOffsetMinutes, dailyCostUsd: config.bot.dailyCostUsd,
   }));
   app.listen(config.port, () => console.log(`fb-pages-mcp listening on :${config.port}`));

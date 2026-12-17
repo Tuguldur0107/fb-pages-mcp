@@ -86,6 +86,11 @@ export async function migrate() {
     );
     CREATE INDEX IF NOT EXISTS admin_audit_time_idx ON admin_audit (created_at DESC);
     ALTER TABLE bot_messages ADD COLUMN IF NOT EXISTS author TEXT;
+    -- Facebook login for staff: a first login is a request that waits for the owner's approval.
+    ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS fb_id TEXT;
+    ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS pending BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE admin_users ALTER COLUMN password_hash DROP NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS admin_users_fb_idx ON admin_users (fb_id) WHERE fb_id IS NOT NULL;
     -- Sales pipeline on leads
     ALTER TABLE bot_leads ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'new';  -- new | contacted | quoted | won | lost
     ALTER TABLE bot_leads ADD COLUMN IF NOT EXISTS value_mnt BIGINT;

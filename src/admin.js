@@ -18,6 +18,13 @@ const COOKIE = 'admin_session';
 const ROLE = { user: 'Харилцагч', assistant: 'Бот', staff: 'Ажилтан', system: 'Систем' };
 const KIND = { unknown: ['Мэдлэгт алга', 'bot'], handoff: ['Ажилтанд шилжсэн', 'human'], cap: ['AI хязгаар', 'bad'] };
 const DAY = 86_400_000;
+const FB_ICON = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M24 12a12 12 0 1 0-13.9 11.9v-8.4h-3V12h3V9.4c0-3 1.8-4.7 4.5-4.7 1.3 0 2.7.2 2.7.2v3h-1.5c-1.5 0-2 .9-2 1.9V12h3.4l-.5 3.5h-2.9v8.4A12 12 0 0 0 24 12z"/></svg>';
+const FB_MSG = {
+  pending: '<div class="flash ok">Хүсэлт тань эзэмшигчид очлоо. Баталсны дараа Facebook-ээр дахин нэвтэрнэ үү.</div>',
+  off: '<div class="flash err">Таны эрх идэвхгүй байна. Эзэмшигчээс асууна уу.</div>',
+  cancel: '<div class="flash err">Facebook-ээр нэвтрэхийг цуцаллаа.</div>',
+  error: '<div class="flash err">Facebook-ээр нэвтэрч чадсангүй. Дахин оролдоно уу.</div>',
+};
 
 const sumCost = (rows) => rows.reduce((a, u) => a + (costUsd(u.model, u.input_tokens, u.output_tokens) || 0), 0);
 const money = (v, d = 2) => `$${Number(v || 0).toFixed(d)}`;
@@ -30,10 +37,11 @@ function lastDays(n, tzMin) {
 }
 
 /**
- * deps: { secret, sessionKey, store, messenger, actions, listPages, appId, tzOffsetMinutes, dailyCostUsd }
+ * deps: { secret, sessionKey, store, messenger, actions, listPages, appId, tzOffsetMinutes, dailyCostUsd,
+ *         fbLogin: { appId, graphVersion, exchange(code, redirectUri), me(token) } | null, publicBase }
  */
 export function createAdminRouter(deps) {
-  const { secret, sessionKey, store, messenger, actions, settings, notify, listPages, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0 } = deps;
+  const { secret, sessionKey, store, messenger, actions, settings, notify, listPages, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0, fbLogin = null, publicBase = '' } = deps;
   const brandOf = deps.brandForPage || brandForPage;
   const r = express.Router();
   const t = (x) => fmtTime(x, tzOffsetMinutes);
@@ -92,10 +100,69 @@ export function createAdminRouter(deps) {
   r.get('/admin/login', (req, res) => res.send(bare('Нэвтрэх', `<div class="login"><div class="card">
     <div class="brand" style="padding:0 0 18px"><div class="logo">C</div><div><b>Chipmo</b><span>Messenger ботын удирдлага</span></div></div>
     ${req.query.err === 'locked' ? '<div class="flash err">Олон удаа буруу оролдлоо. 15 минутын дараа дахин оролдоно уу.</div>' : req.query.err ? '<div class="flash err">Нэвтрэх нэр эсвэл нууц үг буруу байна.</div>' : ''}
+    ${FB_MSG[req.query.fb] || ''}
+    ${fbLogin?.appId ? `<a class="btn fb" href="/admin/login/facebook" style="width:100%;justify-content:center;background:#1877f2;color:#fff">${FB_ICON}Facebook-ээр нэвтрэх</a>
+    <div class="muted" style="text-align:center;margin:14px 0 10px;font-size:13px">эсвэл нэвтрэх нэр, нууц үгээр</div>` : ''}
     <form method="post" action="/admin/login" class="stack">
     <label class="field"><span>Нэвтрэх нэр</span><input name="username" autocomplete="username" autocapitalize="none" autofocus><small>Эзэмшигч MCP_SECRET-ээр нэвтрэхдээ хоосон орхино.</small></label>
     <label class="field"><span>Нууц үг</span><input type="password" name="secret" autocomplete="current-password" required></label>
     <button style="width:100%;justify-content:center">Нэвтрэх</button></form></div></div>`)));
+
+  // ---------- Facebook login (public_profile only; separate from the page-connection login) ----------
+  // A first login creates a request that the owner approves on the Staff page. The state cookie
+  // ties the callback to this browser. Facebook sends the browser back cross-site, and a
+  // SameSite=Strict cookie set then is not sent on the redirect that follows, so the callback
+  // answers with a page that moves on to /admin itself.
+  const FB_STATE = 'admin_fbstate';
+  const baseOf = (req) => publicBase || `${req.protocol}://${req.get('host')}`;
+  const fbRedirect = (req) => `${baseOf(req)}/admin/login/facebook/callback`;
+  const cookieNamed = (req, name) => (req.headers.cookie || '').split(';').map((c) => c.trim()).find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1);
+  r.get('/admin/login/facebook', (req, res) => {
+    if (!fbLogin?.appId) return res.redirect(303, '/admin/login');
+    const state = crypto.randomBytes(16).toString('hex');
+    res.setHeader('Set-Cookie', `${FB_STATE}=${state}; Path=/admin/login; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);
+    const qs = new URLSearchParams({ client_id: fbLogin.appId, redirect_uri: fbRedirect(req), state, scope: 'public_profile', response_type: 'code' });
+    return res.redirect(303, `https://www.facebook.com/${fbLogin.graphVersion || 'v21.0'}/dialog/oauth?${qs}`);
+  });
+  r.get('/admin/login/facebook/callback', wrap(async (req, res) => {
+    const key = req.ip || 'x';
+    const want = cookieNamed(req, FB_STATE) || '';
+    const got = String(req.query.state || '');
+    res.setHeader('Set-Cookie', `${FB_STATE}=; Path=/admin/login; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
+    if (!fbLogin?.appId) return res.redirect(303, '/admin/login');
+    if (limiter.blocked(key)) return res.redirect(303, '/admin/login?err=locked');
+    if (req.query.error) return res.redirect(303, '/admin/login?fb=cancel');
+    const same = want.length === got.length && want.length > 0 && crypto.timingSafeEqual(Buffer.from(want), Buffer.from(got));
+    if (!same || !req.query.code) { limiter.fail(key); return res.redirect(303, '/admin/login?fb=error'); }
+    let me;
+    try {
+      const tok = await fbLogin.exchange(String(req.query.code), fbRedirect(req));
+      me = await fbLogin.me(tok.access_token);
+    } catch (e) {
+      console.error('[admin] facebook login failed:', e.message);
+      return res.redirect(303, '/admin/login?fb=error');
+    }
+    const fbId = String(me?.id || '');
+    const name = String(me?.name || 'Facebook хэрэглэгч').trim().slice(0, 60);
+    if (!/^\d{1,30}$/.test(fbId)) return res.redirect(303, '/admin/login?fb=error');
+    const u = await store.getUserByFb(fbId);
+    if (u?.active) {
+      limiter.reset(key);
+      await store.touchLogin(u.id);
+      req.user = u;
+      await log(req, 'login', null, 'facebook');
+      res.append('Set-Cookie', `${COOKIE}=${makeSession(u.id)}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_HOURS * 3600}`);
+      return res.send(bare('Нэвтэрч байна', `<meta http-equiv="refresh" content="0;url=/admin"><div class="login"><div class="card"><p>Нэвтэрлээ. <a href="/admin">Үргэлжлүүлэх</a></p></div></div>`));
+    }
+    if (u?.pending) return res.redirect(303, '/admin/login?fb=pending');
+    if (u) return res.redirect(303, '/admin/login?fb=off');
+    const created = await store.requestFbUser({ fbId, name });
+    if (created) {
+      await store.audit({ userId: created.id, userName: name, action: 'fb_request', target: null, detail: null }).catch(() => {});
+      await notify?.send?.(`🔐 ${name} Facebook-ээр dashboard-д нэвтрэх хүсэлт илгээлээ. Ажилтнууд хуудсанд баталж эсвэл татгалзана уу.`)?.catch?.(() => {});
+    }
+    return res.redirect(303, '/admin/login?fb=pending');
+  }));
 
   r.post('/admin/login', wrap(async (req, res) => {
     const key = req.ip || 'x';
@@ -108,7 +175,7 @@ export function createAdminRouter(deps) {
       if (ok) user = OWNER;
     } else {
       const u = await store.getUserForLogin(username);
-      if (u?.active && verifyPassword(password, u.password_hash)) { user = u; await store.touchLogin(u.id); }
+      if (u?.active && u.password_hash && verifyPassword(password, u.password_hash)) { user = u; await store.touchLogin(u.id); }
     }
     if (!user) { limiter.fail(key); return res.redirect(303, '/admin/login?err=1'); }
     limiter.reset(key);
@@ -441,8 +508,19 @@ export function createAdminRouter(deps) {
   // ---------- Accounts (owner only) ----------
   const ROLE_LABEL = { owner: 'Эзэмшигч', staff: 'Ажилтан' };
   r.get('/admin/users', wrap(async (req, res) => {
-    const users = await store.listUsers();
-    const row = (u) => `<tr><td><b>${esc(u.name)}</b><div class="muted">${esc(u.username)}</div></td>
+    const all = await store.listUsers();
+    const waiting = all.filter((u) => u.pending);
+    const users = all.filter((u) => !u.pending);
+    const ident = (u) => (u.fb_id ? 'Facebook' : esc(u.username));
+    const ask = (u) => `<tr><td><b>${esc(u.name)}</b><div class="muted">Facebook · ${esc(rel(u.created_at))}</div></td>
+      <td><form method="post" action="/admin/users/${u.id}/decide" class="row" style="gap:8px;flex-wrap:wrap">
+        <select name="role" aria-label="Эрх" style="width:auto">${Object.entries(ROLE_LABEL).map(([k, l]) => `<option value="${k}"${k === 'staff' ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>
+        <button name="decision" value="approve">Батлах</button>
+        <button name="decision" value="reject" class="sec">Татгалзах</button></form></td></tr>`;
+    const askCard = waiting.length ? `<div class="card"><h3>Нэвтрэх хүсэлт <span class="pill human">${waiting.length}</span></h3>
+      <p class="muted">Facebook-ээр нэвтэрч хүсэлт илгээсэн хүмүүс. Таньдаг хүн бол эрхийг нь сонгоод батална.</p>
+      <div class="tbl"><table><tr><th>Нэр</th><th>Шийдвэр</th></tr>${waiting.map(ask).join('')}</table></div></div>` : '';
+    const row = (u) => `<tr><td><b>${esc(u.name)}</b><div class="muted">${ident(u)}</div></td>
       <td><span class="pill ${u.role === 'owner' ? 'human' : 'plain'}">${esc(ROLE_LABEL[u.role] || u.role)}</span> ${u.active ? '' : '<span class="pill bad">Идэвхгүй</span>'}</td>
       <td class="muted">${u.last_login_at ? esc(rel(u.last_login_at)) : 'нэвтрээгүй'}</td>
       <td><form method="post" action="/admin/users/${u.id}" class="leadform" style="grid-template-columns:130px minmax(140px,1fr) auto auto">
@@ -450,14 +528,14 @@ export function createAdminRouter(deps) {
         <input type="password" name="password" autocomplete="new-password" placeholder="Шинэ нууц үг (заавал биш)" aria-label="Шинэ нууц үг">
         <label class="row muted" style="gap:6px;white-space:nowrap"><input type="checkbox" name="active" style="width:auto"${u.active ? ' checked' : ''}>Идэвхтэй</label>
         <button class="sec">Хадгалах</button></form></td></tr>`;
-    await page(res, 'Ажилтнууд', `${flash(req.query)}<div class="stack">
+    await page(res, 'Ажилтнууд', `${flash(req.query)}<div class="stack">${askCard}
       <div class="card"><h3>Ажилтан нэмэх</h3><form method="post" action="/admin/users" class="leadform" style="grid-template-columns:repeat(4,minmax(120px,1fr)) auto">
         <input name="name" required maxlength="60" placeholder="Нэр (Сүхбат)" aria-label="Нэр">
         <input name="username" required maxlength="40" pattern="[a-zA-Z0-9._\-]{3,40}" autocapitalize="none" placeholder="Нэвтрэх нэр (sukhbat)" aria-label="Нэвтрэх нэр">
         <input type="password" name="password" required minlength="10" autocomplete="new-password" placeholder="Нууц үг, 10+ тэмдэгт" aria-label="Нууц үг">
         <select name="role" aria-label="Эрх"><option value="staff">Ажилтан</option><option value="owner">Эзэмшигч</option></select>
         <button>Нэмэх</button></form>
-        <p class="muted" style="margin-bottom:0">Ажилтан: чат харах, хариулах, ботыг зогсоох, лид, асуулт. Эзэмшигч: дээр нь тохиргоо, пэйж, ажилтан, үйлдлийн бүртгэл, өгөгдөл устгах. Нууц үгийг ажилтанд өөрөө дамжуулна.</p></div>
+        <p class="muted" style="margin-bottom:0">Ажилтан: чат харах, хариулах, ботыг зогсоох, лид, асуулт. Эзэмшигч: дээр нь тохиргоо, пэйж, ажилтан, үйлдлийн бүртгэл, өгөгдөл устгах. Нууц үгийг ажилтанд өөрөө дамжуулна.${fbLogin?.appId ? ' Эсвэл ажилтан нэвтрэх хуудсанд "Facebook-ээр нэвтрэх" дарж хүсэлт илгээхэд энд гарч ирнэ.' : ''}</p></div>
       <div class="card">${users.length ? `<div class="tbl"><table><tr><th>Нэр</th><th>Эрх</th><th>Сүүлд нэвтэрсэн</th><th>Өөрчлөх</th></tr>${users.map(row).join('')}</table></div>` : empty(icon.leads, 'Ажилтан алга', 'Дээрээс нэмнэ үү. Одоо зөвхөн MCP_SECRET-ээр нэвтэрч байна.')}</div></div>`,
     { active: 'users', sub: 'Хүн бүр өөрийн нэр, нууц үгээр нэвтэрч, хийсэн үйлдэл нь бүртгэгдэнэ' });
   }));
@@ -487,11 +565,23 @@ export function createAdminRouter(deps) {
     return back(res, '/admin/users', 'ok', 'Хадгаллаа.');
   }));
 
+  r.post('/admin/users/:id/decide', wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).send('Bad id');
+    const approve = req.body.decision === 'approve';
+    const role = ['owner', 'staff'].includes(req.body.role) ? req.body.role : 'staff';
+    const ok = await store.decideUser(id, { approve, role: approve ? role : null });
+    if (!ok) return back(res, '/admin/users', 'err', 'Хүсэлт олдсонгүй.');
+    await log(req, approve ? 'user_approve' : 'user_reject', `user ${id}`, approve ? role : null);
+    return back(res, '/admin/users', 'ok', approve ? 'Баталлаа. Тэр одоо Facebook-ээр нэвтэрч болно.' : 'Татгалзлаа.');
+  }));
+
   // ---------- Audit log (owner only) ----------
   const ACTION_LABEL = {
     login: 'Нэвтэрсэн', logout: 'Гарсан', reply: 'Хариу бичсэн', pause: 'Ботыг зогсоосон', resume: 'Ботыг үргэлжлүүлсэн', delete_customer_data: 'Харилцагчийн өгөгдөл устгасан',
     lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
     take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
+    fb_request: 'Facebook-ээр нэвтрэх хүсэлт илгээсэн', user_approve: 'Нэвтрэх хүсэлт баталсан', user_reject: 'Нэвтрэх хүсэлт татгалзсан',
   };
   r.get('/admin/audit', wrap(async (req, res) => {
     const who = req.query.user ? String(req.query.user).slice(0, 60) : null;

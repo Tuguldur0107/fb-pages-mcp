@@ -212,7 +212,7 @@ export function createPgStore(pool) {
     },
     // ---------- Dashboard accounts and audit log ----------
     async listUsers() {
-      const { rows } = await pool.query(`SELECT id::int AS id, username, name, role, active, created_at, last_login_at FROM admin_users ORDER BY active DESC, name`);
+      const { rows } = await pool.query(`SELECT id::int AS id, username, name, role, active, pending, fb_id, created_at, last_login_at FROM admin_users ORDER BY pending DESC, active DESC, name`);
       return rows;
     },
     async getUser(id) {
@@ -229,6 +229,21 @@ export function createPgStore(pool) {
         `UPDATE admin_users SET name=coalesce($2,name), role=coalesce($3,role), active=coalesce($4,active), password_hash=coalesce($5,password_hash) WHERE id=$1`,
         [id, name ?? null, role ?? null, active ?? null, passwordHash ?? null],
       );
+      return r.rowCount === 1;
+    },
+    async getUserByFb(fbId) {
+      return one(`SELECT id::int AS id, username, name, role, active, pending FROM admin_users WHERE fb_id=$1`, [String(fbId)]);
+    },
+    // A first Facebook login: an inactive staff account that waits for the owner.
+    async requestFbUser({ fbId, name }) {
+      return one(
+        `INSERT INTO admin_users (username, name, password_hash, role, active, pending, fb_id) VALUES ($1,$2,NULL,'staff',FALSE,TRUE,$3)
+         ON CONFLICT DO NOTHING RETURNING id::int AS id`,
+        [`fb_${fbId}`, name, String(fbId)],
+      );
+    },
+    async decideUser(id, { approve, role }) {
+      const r = await pool.query(`UPDATE admin_users SET pending=FALSE, active=$2, role=coalesce($3,role) WHERE id=$1 AND pending`, [id, !!approve, role ?? null]);
       return r.rowCount === 1;
     },
     async touchLogin(id) {

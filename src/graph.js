@@ -76,6 +76,11 @@ export async function longLivedUserToken(shortToken) {
   return handle(await fetch(`${GRAPH()}/oauth/access_token?${qs}`));
 }
 
+// The signed-in person's Facebook id and name (Facebook login to /admin; public_profile only).
+export async function fetchMe(userToken) {
+  return gget('me', userToken, { fields: 'id,name' });
+}
+
 // All pages the user manages, following pagination.
 export async function fetchUserPages(userToken) {
   const out = [];
