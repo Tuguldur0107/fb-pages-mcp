@@ -21,8 +21,11 @@ function deps(answers, saved) {
 const comment = (id, text, from = 'F1', post = 'P_1', page = CHIPMO) => ({ type: 'comment', page_id: page, mid: `comment:${id}`, comment_id: id, post_id: post, from_id: from, text });
 
 test('settings: defaults, cleaning and keywords', () => {
-  const v = normalizeAutoReply({ images: ['3', '1', '99', '3'], frequencyDays: '500', keywords: 'Үнэ, demo\n,', commentButton: 'x'.repeat(40), firstMessage: false, comments: 'on' });
-  assert.deepEqual(v.images, [1, 3]);
+  const v = normalizeAutoReply({ attachments: ['file:7', 'bizpro:3', 'bizpro:12', 'evil:1', 'bizpro:3', '../x'], frequencyDays: '500', keywords: 'Үнэ, demo\n,', commentButton: 'x'.repeat(40), firstMessage: false, comments: 'on' });
+  assert.deepEqual(v.attachments, ['file:7', 'bizpro:3'], 'order kept, bad and repeated refs dropped');
+  assert.equal(v.commentAttachments.length, 11, 'comment set defaults to the 11 price images');
+  assert.deepEqual(normalizeAutoReply({ images: ['3', '1'] }).attachments, ['bizpro:3', 'bizpro:1'], 'old image numbers still read');
+  assert.deepEqual(normalizeAutoReply({}).attachments.length, 11);
   assert.equal(v.frequencyDays, 90);
   assert.deepEqual(v.keywords, ['Үнэ', 'demo']);
   assert.equal(v.commentButton.length, 20);
@@ -87,7 +90,7 @@ test('first message images can be turned off, and no images are sent when none a
 
 test('suggested question with a saved answer: sent as written with images, no AI call; empty answer falls back to AI', async () => {
   const d = deps([{ text: 'AI хариулт' }], { firstMessage: false });
-  d.store.s.settings.set(`ice_answers:${CHIPMO}`, [{ question: 'Үнэ?', text: 'Багцын үнэ ...', images: true }, { question: 'Демо?', text: '', images: false }]);
+  d.store.s.settings.set(`ice_answers:${CHIPMO}`, [{ question: 'Үнэ?', text: 'Багцын үнэ ...', images: true }, { question: 'Демо?', text: '', images: false }]); // saved before attachments: images:true = the 11
   const r = await handleEvent({ type: 'message', page_id: CHIPMO, psid: 'U1', mid: 'm1', text: 'Үнэ?', payload: 'ICE_1' }, d);
   assert.equal(r.fixedAnswer, 1);
   assert.equal(d.llm.calls.length, 0);
@@ -105,4 +108,25 @@ test('webhook keeps postback and quick-reply payloads', () => {
     { sender: { id: 'U3' }, recipient: { id: CHIPMO }, timestamp: 3, message: { mid: 'm3', text: 'hi' } },
   ] }] });
   assert.deepEqual(evs.map((e) => e.payload), ['ICE_1', 'PRICE_OFFER', undefined]);
+});
+
+
+test('uploaded files go out with a fixed answer, in the chosen order; a deleted file is skipped', async () => {
+  const d = deps([{ text: 'AI' }], { firstMessage: false });
+  d.store.s.files.push({ id: 7, name: 'catalog.pdf', mime: 'application/pdf', kind: 'file', data: Buffer.from('%PDF-1') });
+  d.store.s.settings.set(`ice_answers:${CHIPMO}`, [{ question: 'Каталог?', text: 'Каталогоо илгээлээ.', attachments: ['file:7', 'bizpro:2', 'file:99'] }]);
+  const r = await handleEvent({ type: 'message', page_id: CHIPMO, psid: 'U1', mid: 'm1', text: 'Каталог?', payload: 'ICE_1' }, d);
+  assert.equal(r.imagesSent, 2);
+  assert.deepEqual(d.messenger.sent.map((s) => s.type), ['text', 'file', 'image']);
+  assert.equal(d.messenger.sent[1].name, 'catalog.pdf');
+  assert.match(d.messenger.sent[2].file, /chipmo-une-sanal-02\.png$/);
+});
+
+test('a comment answer gets the comment attachment set, a new chat gets the first-message set', async () => {
+  const d = deps([{ text: 'Сайн уу' }, { text: 'Үнийн санал доор' }, { text: 'ok' }], { firstMessage: true, comments: true, attachments: ['bizpro:1'], commentAttachments: ['bizpro:5', 'bizpro:6'] });
+  await handleEvent({ type: 'message', page_id: CHIPMO, psid: 'NEW', mid: 'n1', text: 'Сайн уу' }, d);
+  assert.deepEqual(d.messenger.sent.filter((s) => s.type === 'image').map((s) => s.file.slice(-6)), ['01.png']);
+  await handleEvent(comment('c9', 'үнэ'), d);
+  await handleEvent({ type: 'message', page_id: CHIPMO, psid: 'PS-c9', mid: 'x1', text: 'Үнийн санал', payload: 'PRICE_OFFER' }, d);
+  assert.deepEqual(d.messenger.sent.filter((s) => s.type === 'image' && s.psid === 'PS-c9').map((s) => s.file.slice(-6)), ['05.png', '06.png']);
 });

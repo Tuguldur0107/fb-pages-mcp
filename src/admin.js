@@ -7,7 +7,8 @@ import express from 'express';
 import { costUsd } from './bot/pricing.js';
 import { brandForPage } from './bot/brands.js';
 import { LEAD_STATUSES, LEAD_STATUS_KEYS, responseStats, minutesLabel, mnt } from './bot/metrics.js';
-import { PRICE_IMAGE_COUNT, ICE_ANSWER_DRAFTS, getIceAnswers, saveIceAnswers } from './bot/settings.js';
+import { ICE_ANSWER_DRAFTS, getIceAnswers, saveIceAnswers } from './bot/settings.js';
+import { BIZPRO_ALL, MAX_ATTACHMENTS, MAX_FILE_BYTES, cleanRefs, checkUpload, bizproUrl } from './bot/attachments.js';
 import { esc, fmtTime, ago, icon, layout, bare, flash, empty, kpi, avatar, barChart, legend } from './admin/ui.js';
 import { hashPassword, verifyPassword, passwordProblem, createLoginLimiter } from './admin/auth.js';
 
@@ -202,7 +203,7 @@ export function createAdminRouter(deps) {
   // Owner-only areas: settings, pages, accounts, the audit log, deleting customer data.
   const ownerOnly = (req, res, next) => (req.user?.role === 'owner' ? next()
     : res.status(403).send(layout('Эрх хүрэлцэхгүй', `<div class="card">${empty(icon.help, 'Энэ хэсэг зөвхөн эзэмшигчид', 'Эрх хэрэгтэй бол эзэмшигчээс асууна уу.')}</div>`, { user: req.user })));
-  for (const path of ['/admin/auto', '/admin/pages', '/admin/users', '/admin/audit', '/admin/notify']) r.use(path, ownerOnly);
+  for (const path of ['/admin/auto', '/admin/pages', '/admin/users', '/admin/audit', '/admin/notify', '/admin/files']) r.use(path, ownerOnly);
   r.use('/admin/c/:id/delete', ownerOnly);
 
   r.post('/admin/logout', async (req, res) => { await log(req, 'logout'); setCookie(res, '', 0); res.redirect(303, '/admin/login'); });
@@ -438,7 +439,74 @@ export function createAdminRouter(deps) {
   }));
 
 
-  // ---------- Автомат хариулт: price images on first contact, private replies to comments ----------
+  // ---------- Attachments: the 11 built-in price images plus files uploaded here (kept in Postgres) ----------
+  const fileLib = async () => (store.listFiles ? store.listFiles() : []);
+  const refInfo = (ref, files) => {
+    const [k, id] = ref.split(':');
+    if (k === 'bizpro') return { ref, name: `Үнийн санал ${id}`, thumb: bizproUrl(Number(id)) };
+    const f = files.get(ref);
+    return f ? { ref, name: f.name, thumb: f.kind === 'image' ? `/admin/files/${f.id}` : '' } : null;
+  };
+  // Keeps built-in refs and refs to files that still exist.
+  const existingRefs = async (list) => {
+    const ids = new Set((await fileLib()).map((f) => `file:${f.id}`));
+    return cleanRefs(list).filter((x) => x.startsWith('bizpro:') || ids.has(x));
+  };
+  const attItem = (field, it) => `<li class="att-item"><input type="hidden" name="${field}" value="${esc(it.ref)}">${it.thumb ? `<img loading="lazy" src="${esc(it.thumb)}" alt="">` : '<span class="att-pdf">PDF</span>'}<span class="att-nm" title="${esc(it.name)}">${esc(it.name)}</span>
+    <span class="att-btns"><button type="button" class="sec ib" data-act="up" aria-label="Өмнө нь">←</button><button type="button" class="sec ib" data-act="down" aria-label="Дараа нь">→</button><button type="button" class="sec ib" data-act="rm" aria-label="Хасах">✕</button></span></li>`;
+  /** An ordered attachment list the owner can add to, upload to, reorder and trim. Posts `field` (repeated). */
+  const attEditor = (field, refs, lib) => {
+    const files = new Map(lib.map((f) => [`file:${f.id}`, f]));
+    const items = (refs || []).map((x) => refInfo(x, files)).filter(Boolean);
+    const opt = (it) => `<option value="${esc(it.ref)}" data-name="${esc(it.name)}" data-thumb="${esc(it.thumb)}">${esc(it.name)}</option>`;
+    return `<div class="att" data-field="${field}" data-max="${MAX_ATTACHMENTS}">
+      <ol class="att-list">${items.map((it) => attItem(field, it)).join('')}</ol>
+      <p class="att-empty muted"${items.length ? ' hidden' : ''}>Хавсралтгүй.</p>
+      <div class="att-add"><select data-pick aria-label="Хавсралт нэмэх"><option value="">+ Хавсралт нэмэх…</option><option value="*bizpro">Үнийн саналын 11 зураг бүгд</option>
+        <optgroup label="Үнийн саналын зургууд">${BIZPRO_ALL.map((x) => opt(refInfo(x, files))).join('')}</optgroup>
+        <optgroup label="Оруулсан файлууд" data-files>${lib.map((f) => opt(refInfo(`file:${f.id}`, files))).join('')}</optgroup></select>
+        <label class="btn sec">Файл оруулах<input type="file" accept="image/png,image/jpeg,image/gif,application/pdf" data-upload hidden></label>
+        <span class="att-msg muted" role="status"></span></div></div>`;
+  };
+
+  // Upload: raw bytes, name in X-File-Name. The type is read from the bytes, not from the browser.
+  r.post('/admin/files', express.raw({ type: () => true, limit: MAX_FILE_BYTES + 1024 * 1024 }), wrap(async (req, res) => {
+    let name = '';
+    try { name = decodeURIComponent(String(req.get('x-file-name') || '')); } catch { name = ''; }
+    const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const c = checkUpload(bytes, name);
+    if (c.error) return res.status(400).json({ error: c.error });
+    const saved = await store.addFile({ ...c, data: bytes, createdBy: req.user?.name || null });
+    await log(req, 'file_upload', c.name, `${c.mime}, ${Math.round(c.size / 1024)} KB`);
+    return res.json({ id: saved.id, name: c.name, kind: c.kind, existed: !!saved.existed });
+  }));
+  r.get('/admin/files/:id', wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const f = Number.isInteger(id) && id > 0 ? await store.getFile(id) : null;
+    if (!f) return res.status(404).end();
+    res.setHeader('Content-Type', f.mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox");
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(f.name)}`);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    return res.send(Buffer.from(f.data));
+  }));
+  r.post('/admin/files/:id/delete', wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).send('Bad id');
+    const ok = await store.deleteFile(id);
+    if (ok) await log(req, 'file_delete', `file ${id}`);
+    return back(res, '/admin/auto', ok ? 'ok' : 'err', ok ? 'Файлыг устгалаа. Хариултуудаас автоматаар хасагдана.' : 'Файл олдсонгүй.');
+  }));
+  const kb = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  const libraryCard = (lib) => `<div class="card stack" style="margin-top:16px"><h3>Файлын сан <span class="muted">${lib.length}</span></h3>
+    <p class="muted" style="margin:0">Оруулсан зураг, PDF. PNG, JPG, GIF эсвэл PDF, ${Math.round(MAX_FILE_BYTES / 1024 / 1024)} MB хүртэл. Хариулт бүрт "Файл оруулах"-аар нэмнэ.</p>
+    ${lib.length ? `<div class="tbl"><table><tr><th>Файл</th><th>Хэмжээ</th><th>Оруулсан</th><th></th></tr>${lib.map((f) => `<tr>
+      <td><a href="/admin/files/${f.id}" target="_blank" rel="noopener">${esc(f.name)}</a></td><td class="muted">${esc(kb(f.size))}</td>
+      <td class="muted">${esc(f.created_by || '')} · ${esc(rel(f.created_at))}</td>
+      <td><form class="inline" method="post" action="/admin/files/${f.id}/delete"><button class="sec">Устгах</button></form></td></tr>`).join('')}</table></div>` : ''}</div>`;
+
+  // ---------- Автомат хариулт: attachments on first contact, private replies to comments ----------
   r.get('/admin/auto', wrap(async (req, res) => {
     const cfg = await settings.autoReply();
     const pages = (await listPages()).filter((p) => brandOf(p.id)?.priceOffer);
@@ -447,26 +515,27 @@ export function createAdminRouter(deps) {
       const ours = (d.subscribed_apps || []).find((a) => a.name === 'pages-mcp' || String(a.id || '') === String(appId));
       return { p, ok: !!ours?.fields?.includes('feed'), error: d.error || d.subscribed_apps_error };
     }));
-    const img = (n) => `<label><input type="checkbox" name="images" value="${n}"${cfg.images.includes(n) ? ' checked' : ''}><img loading="lazy" src="/media/bizpro/chipmo-une-sanal-${String(n).padStart(2, '0')}.png" alt="Зураг ${n}"><span class="n">${n}</span></label>`;
+    const lib = await fileLib();
     await page(res, 'Автомат хариулт', `${flash(req.query)}<form method="post" action="/admin/auto" class="stack">
       <div class="card stack"><h3>Шинэ чат</h3>
-        <label class="switch"><input type="checkbox" name="firstMessage"${cfg.firstMessage ? ' checked' : ''}><div><b>Анхны мессежид үнийн саналын зургуудыг явуулах</b>
+        <label class="switch"><input type="checkbox" name="firstMessage"${cfg.firstMessage ? ' checked' : ''}><div><b>Анхны мессежид хавсралтуудыг явуулах</b>
           <span>Chipmo пэйжид анх бичсэн хүн, story-д хариулсан, Click-to-Messenger зар эсвэл "Мессеж илгээх" товч дарсан хүн бүрд ботын хариултын дараа очно.</span></div></label>
-        <label class="field" style="max-width:260px"><span>Нэг хүнд хэдэн хоногт нэг удаа</span><input type="number" name="frequencyDays" min="1" max="90" value="${esc(cfg.frequencyDays)}"><small>1-90 хоног</small></label></div>
-      <div class="card"><h3>Илгээх зургууд <span class="muted">${cfg.images.length}/${PRICE_IMAGE_COUNT} сонгосон</span></h3>
-        <div class="imgs">${Array.from({ length: PRICE_IMAGE_COUNT }, (_, i) => img(i + 1)).join('')}</div>
-        <p class="muted" style="margin-bottom:0">Бот "үнийн санал" гэж асуухад ч эдгээр зургууд л очно.</p></div>
+        <label class="field" style="max-width:260px"><span>Нэг хүнд хэдэн хоногт нэг удаа</span><input type="number" name="frequencyDays" min="1" max="90" value="${esc(cfg.frequencyDays)}"><small>1-90 хоног</small></label>
+        <div class="field"><span>Хавсралтууд <span class="muted">(энэ дарааллаар очно, ${MAX_ATTACHMENTS} хүртэл)</span></span>${attEditor('att_first', cfg.attachments, lib)}
+          <small>Бот "үнийн санал" гэж асуухад ч эдгээр нь очно.</small></div></div>
       <div class="card stack"><h3>Пост, reel-ийн коммент</h3>
         <label class="switch"><input type="checkbox" name="comments"${cfg.comments ? ' checked' : ''}><div><b>Коммент бичсэн хүнд Messenger-ээр хариулах</b>
-          <span>Boost-тэй, boost-гүй бүх пост, reel. Нэг коммент, нэг хүнд нэг пост дээр нэг л удаа. Хүн товчийг дарж хариулахад зургууд очно.</span></div></label>
+          <span>Boost-тэй, boost-гүй бүх пост, reel. Нэг коммент, нэг хүнд нэг пост дээр нэг л удаа. Хүн товчийг дарж хариулахад доорх хавсралтууд очно.</span></div></label>
         <label class="field"><span>Түлхүүр үгс</span><textarea name="keywords" rows="2" placeholder="үнэ, мэдээлэл, demo">${esc(cfg.keywords.join(', '))}</textarea><small>Таслалаар тусгаарлана. Хоосон бол бүх комментод хариулна.</small></label>
         <label class="field"><span>Messenger-ээр очих мессеж</span><textarea name="commentText" rows="3" maxlength="600">${esc(cfg.commentText)}</textarea></label>
         <label class="field" style="max-width:320px"><span>Товчны бичиг</span><input name="commentButton" maxlength="20" value="${esc(cfg.commentButton)}"><small>20 тэмдэгт хүртэл</small></label>
+        <div class="field"><span>Товч дарахад очих хавсралтууд</span>${attEditor('att_comment', cfg.commentAttachments, lib)}</div>
         <div class="note"><b>Анхаар:</b> Business Suite-ийн "Comment to message" автомат хариу (мэдээлэл, DEMO, +, 1) асаалттай бол тэр түлхүүр үгтэй комментод хүн хоёр мессеж авна. Аль нэгийг нь унтраана уу.</div>
         <div class="muted">${feedState.map((f) => `${esc(f.p.name)}: ${f.error ? esc(f.error) : f.ok ? '<span class="pill good">коммент холбогдсон</span>' : '<span class="pill human">коммент холбогдоогүй, хадгалахад холбоно</span>'}`).join(' · ') || 'Chipmo пэйж холбогдоогүй'}</div></div>
       <div class="row"><button>${icon.check}<span>Хадгалах</span></button></div></form>
+      ${libraryCard(lib)}
       ${notifyCard(await (notify?.diagnose?.() ?? Promise.resolve({ configured: false })), notify?.lastResult?.())}`,
-    { active: 'auto', sub: 'Үнийн саналын зургууд, коммент дээрх Messenger хариулт, Telegram мэдэгдэл' });
+    { active: 'auto', sub: 'Хавсралтууд (зураг, PDF), коммент дээрх Messenger хариулт, Telegram мэдэгдэл' });
   }));
 
   const notifyCard = (d, last) => `<div class="card stack" style="margin-top:16px"><h3 class="row"><span class="grow">Telegram мэдэгдэл</span>${d.chat ? '<span class="pill good">Ажиллаж байна</span>' : '<span class="pill bad">Ажиллахгүй байна</span>'}</h3>
@@ -489,9 +558,10 @@ export function createAdminRouter(deps) {
     const b = req.body;
     const v = await settings.saveAutoReply({
       firstMessage: b.firstMessage === 'on', comments: b.comments === 'on',
-      images: b.images ?? [], frequencyDays: b.frequencyDays, keywords: b.keywords, commentText: b.commentText, commentButton: b.commentButton,
+      attachments: await existingRefs(b.att_first), commentAttachments: await existingRefs(b.att_comment),
+      frequencyDays: b.frequencyDays, keywords: b.keywords, commentText: b.commentText, commentButton: b.commentButton,
     });
-    await log(req, 'auto_reply_settings', null, `first=${v.firstMessage} comments=${v.comments} images=${v.images.join(',')} days=${v.frequencyDays}`);
+    await log(req, 'auto_reply_settings', null, `first=${v.firstMessage} comments=${v.comments} attachments=${v.attachments.join(',')} comment=${v.commentAttachments.join(',')} days=${v.frequencyDays}`);
     let msg = 'Хадгаллаа.';
     if (v.comments) {
       // Comments arrive through the Page "feed" webhook: subscribe the price-offer pages to it.
@@ -580,7 +650,7 @@ export function createAdminRouter(deps) {
   const ACTION_LABEL = {
     login: 'Нэвтэрсэн', logout: 'Гарсан', reply: 'Хариу бичсэн', pause: 'Ботыг зогсоосон', resume: 'Ботыг үргэлжлүүлсэн', delete_customer_data: 'Харилцагчийн өгөгдөл устгасан',
     lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
-    take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
+    take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', file_upload: 'Файл оруулсан', file_delete: 'Файл устгасан', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
     fb_request: 'Facebook-ээр нэвтрэх хүсэлт илгээсэн', user_approve: 'Нэвтрэх хүсэлт баталсан', user_reject: 'Нэвтрэх хүсэлт татгалзсан',
   };
   r.get('/admin/audit', wrap(async (req, res) => {
@@ -608,7 +678,7 @@ export function createAdminRouter(deps) {
       messenger.recentThreads(cur.id, 10).catch((e) => ({ error: e.message })),
     ]);
     const ice = (d.messenger_profile?.ice_breakers?.[0]?.call_to_actions || []).map((x) => x.question);
-    const saved = await getIceAnswers(store, cur.id);
+    const [saved, lib] = await Promise.all([getIceAnswers(store, cur.id), fileLib()]);
     // Saved answers follow the questions by position; with nothing saved yet, offer drafts for known questions.
     const drafts = !saved.length && ice.some((q) => ICE_ANSWER_DRAFTS[q]);
     const answers = saved.length ? ice.map((q, i) => (saved[i]?.question === q ? saved[i] : saved.find((a) => a.question === q) || {}))
@@ -631,7 +701,7 @@ export function createAdminRouter(deps) {
           <form method="post" action="/admin/pages/${esc(cur.id)}/ice" class="stack">${[0, 1, 2, 3].map((i) => `<div class="stack" style="border:1px solid var(--border);border-radius:10px;padding:12px">
             <input name="q${i}" maxlength="80" value="${esc(ice[i] || '')}" placeholder="Асуулт ${i + 1}" aria-label="Асуулт ${i + 1}">
             <textarea name="a${i}" rows="5" maxlength="1000" placeholder="Тогтмол хариулт (хоосон бол AI хариулна)" aria-label="Хариулт ${i + 1}">${esc(answers[i]?.text || '')}</textarea>
-            ${brandOf(cur.id)?.priceOffer ? `<label class="row muted" style="gap:8px;cursor:pointer"><input type="checkbox" name="img${i}" style="width:auto"${answers[i]?.images ? ' checked' : ''}>Үнийн саналын зургуудыг хамт илгээх</label>` : ''}</div>`).join('')}
+            <div class="field"><span>Хариулттай хамт очих хавсралт</span>${attEditor(`att${i}`, answers[i]?.attachments || [], lib)}</div></div>`).join('')}
             <div><button>Хадгалах</button></div></form></div>
       </div></div>`, { active: 'pages' });
   }));
@@ -639,7 +709,7 @@ export function createAdminRouter(deps) {
   const pageGuard = async (id) => (await listPages()).find((p) => p.id === id);
   r.post('/admin/pages/:id/ice', wrap(async (req, res) => {
     const p = await pageGuard(req.params.id); if (!p) return res.status(404).end();
-    const rows = [0, 1, 2, 3].map((i) => ({ question: String(req.body[`q${i}`] || '').trim(), text: String(req.body[`a${i}`] || '').trim(), images: req.body[`img${i}`] === 'on' }))
+    const rows = (await Promise.all([0, 1, 2, 3].map(async (i) => ({ question: String(req.body[`q${i}`] || '').trim(), text: String(req.body[`a${i}`] || '').trim(), attachments: await existingRefs(req.body[`att${i}`]) }))))
       .filter((x) => x.question);
     const qs = rows.map((x) => x.question);
     if (qs.some((q) => q.length > 80)) return back(res, `/admin/pages?page=${p.id}`, 'err', 'Асуулт 80 тэмдэгтээс хэтэрсэн байна.');

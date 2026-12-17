@@ -1,6 +1,6 @@
 // In-memory store with the same shape as src/bot/store.js, plus fakes for the outside world.
 export function memoryStore() {
-  const s = { convs: [], msgs: [], leads: [], assets: new Map(), jobs: [], events: [], settings: new Map(), comments: [] };
+  const s = { convs: [], msgs: [], leads: [], assets: new Map(), jobs: [], events: [], settings: new Map(), comments: [], files: [] };
   return {
     s,
     async enqueue(pageId, p) { if (s.jobs.some((j) => j.mid === p.mid)) return false; s.jobs.push({ pageId, ...p }); return true; },
@@ -36,6 +36,7 @@ export function memoryStore() {
     async commentReplied({ commentId, pageId, postId, fromId }) { return s.comments.some((c) => c.commentId === commentId || (c.pageId === pageId && c.postId === postId && c.fromId === fromId)); },
     async saveCommentReply(c) { s.comments.push(c); return true; },
     async hasEventSince(kind, since) { return s.events.some((e) => e.kind === kind && e.created_at > since); },
+    async getFile(id) { return s.files.find((f) => f.id === id) || null; },
     async assetGet(k) { return s.assets.get(k) || null; },
     async assetSet(k, v) { s.assets.set(k, v); },
   };
@@ -48,6 +49,7 @@ export function fakeMessenger() {
     async typing() {},
     async sendText(pageId, psid, text) { sent.push({ type: 'text', psid, text }); },
     async sendImageFile(pageId, psid, file) { sent.push({ type: 'image', psid, file }); },
+    async sendBytes(pageId, psid, f) { sent.push({ type: f.kind === 'image' ? 'image' : 'file', psid, name: f.name }); },
     async privateReply(pageId, commentId, text, button) { sent.push({ type: 'private', commentId, text, button }); return { recipient_id: `PS-${commentId}` }; },
   };
 }

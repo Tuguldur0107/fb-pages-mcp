@@ -32,6 +32,11 @@ function fakes() {
     async createUser(u) { if (this.users.some((x) => x.username === u.username)) return null; const id = this.users.length + 1; this.users.push({ id, username: u.username, name: u.name, role: u.role, active: true, password_hash: u.passwordHash }); return { id }; },
     async updateUser(id, v) { const u = this.users.find((x) => x.id === id); if (!u) return false; if (v.role) u.role = v.role; if (v.active !== undefined && v.active !== null) u.active = v.active; if (v.passwordHash) u.password_hash = v.passwordHash; return true; },
     async touchLogin() {},
+    files: [{ id: 1, name: 'katalog.pdf', mime: 'application/pdf', kind: 'file', size: 2048, created_by: 'Эзэмшигч', created_at: new Date(), data: Buffer.from('%PDF-1') }],
+    async listFiles() { return this.files.map(({ data, ...f }) => f); },
+    async getFile(id) { return this.files.find((f) => f.id === id) || null; },
+    async addFile(f) { const same = this.files.find((x) => x.sha1 === f.sha1); if (same) return { id: same.id, existed: true }; const id = this.files.length + 1; this.files.push({ id, ...f, created_by: f.createdBy, created_at: new Date() }); return { id }; },
+    async deleteFile(id) { const n = this.files.length; this.files = this.files.filter((f) => f.id !== id); return this.files.length < n; },
     async getUserByFb(fbId) { return this.users.find((x) => x.fb_id === fbId) || null; },
     async requestFbUser({ fbId, name }) { if (this.users.some((x) => x.fb_id === fbId)) return null; const id = this.users.length + 1; this.users.push({ id, username: `fb_${fbId}`, name, role: 'staff', active: false, pending: true, fb_id: fbId, password_hash: null, created_at: new Date() }); return { id }; },
     async decideUser(id, { approve, role }) { const u = this.users.find((x) => x.id === id && x.pending); if (!u) return false; u.pending = false; u.active = !!approve; if (role) u.role = role; return true; },
@@ -112,9 +117,9 @@ test('admin actions: reply pauses the bot, cross-site POST is refused, CSV is sa
     await t.post('/admin/pages/P1/take', { psid: '555' }, sess);
     assert.deepEqual(t.calls.at(-1), ['take', 'P1', '555']);
     assert.equal((await t.post('/admin/pages/OTHER/take', { psid: '555' }, sess)).status, 404);
-    await t.post('/admin/pages/P1/ice', { q0: 'A?', a0: 'Хариулт A', img0: 'on', q1: '', a1: 'lost', q2: 'B?', a2: '' }, sess);
+    await t.post('/admin/pages/P1/ice', { q0: 'A?', a0: 'Хариулт A', att0: 'file:1', q1: '', a1: 'lost', q2: 'B?', a2: '', att2: 'file:42' }, sess);
     assert.deepEqual(t.calls.findLast((c) => c[0] === 'ice'), ['ice', 'P1', ['A?', 'B?']]);
-    assert.deepEqual(t.store.saved.get('ice_answers:P1'), [{ question: 'A?', text: 'Хариулт A', images: true }, { question: 'B?', text: '', images: false }]);
+    assert.deepEqual(t.store.saved.get('ice_answers:P1'), [{ question: 'A?', text: 'Хариулт A', attachments: ['file:1'] }, { question: 'B?', text: '', attachments: [] }], 'a file that does not exist is dropped');
     const csv = await (await t.get('/admin/leads?format=csv', sess)).text();
     assert.ok(csv.includes(`"'=HYPERLINK(""x"")"`), 'formula is neutralised');
     const pages = await (await t.get('/admin/pages', sess)).text();
@@ -172,17 +177,18 @@ test('admin auto replies: shows the settings, saves them and subscribes the page
     assert.ok(html.includes('chipmo-une-sanal-11.png') && html.includes('Comment to message'));
     assert.ok(html.includes('@ChipmoBot') && html.includes('chat not found') && html.includes('нэмэгдээгүй &lt;x&gt;'), 'Telegram diagnosis shown and escaped');
     assert.match((await t.post('/admin/notify/test', {}, sess)).headers.get('location'), /err=/);
-    const body = new URLSearchParams([['firstMessage', 'on'], ['comments', 'on'], ['images', '1'], ['images', '4'], ['frequencyDays', '3'], ['keywords', 'үнэ, <b>'], ['commentText', 'Сайн уу'], ['commentButton', 'Үнэ']]);
+    const body = new URLSearchParams([['firstMessage', 'on'], ['comments', 'on'], ['att_first', 'bizpro:4'], ['att_first', 'file:1'], ['att_first', 'bizpro:1'], ['att_comment', 'bizpro:2'], ['frequencyDays', '3'], ['keywords', 'үнэ, <b>'], ['commentText', 'Сайн уу'], ['commentButton', 'Үнэ']]);
     const r = await fetch(`${t.base}/admin/auto`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: t.base, cookie: sess }, body: body.toString() });
     assert.match(r.headers.get('location'), /^\/admin\/auto\?ok=/);
     const v = t.store.saved.get('auto_reply');
-    assert.deepEqual([v.firstMessage, v.comments, v.images, v.frequencyDays, v.keywords], [true, true, [1, 4], 3, ['үнэ', '<b>']]);
+    assert.deepEqual([v.firstMessage, v.comments, v.attachments, v.commentAttachments, v.frequencyDays, v.keywords], [true, true, ['bizpro:4', 'file:1', 'bizpro:1'], ['bizpro:2'], 3, ['үнэ', '<b>']]);
     assert.deepEqual(t.calls.at(-1), ['sub', 'P1', true]);
     const again = await (await t.get('/admin/auto', sess)).text();
     assert.ok(again.includes('үнэ, &lt;b&gt;'), 'keywords are escaped');
+    assert.ok(again.indexOf('value="bizpro:4"') < again.indexOf('value="file:1"') && again.includes('katalog.pdf'), 'saved order is shown');
     const off = await fetch(`${t.base}/admin/auto`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: t.base, cookie: sess }, body: 'frequencyDays=7' });
     assert.equal(off.status, 303);
-    assert.deepEqual([t.store.saved.get('auto_reply').firstMessage, t.store.saved.get('auto_reply').comments, t.store.saved.get('auto_reply').images], [false, false, []]);
+    assert.deepEqual([t.store.saved.get('auto_reply').firstMessage, t.store.saved.get('auto_reply').comments, t.store.saved.get('auto_reply').attachments], [false, false, []]);
   } finally { t.server.close(); }
 });
 
@@ -304,5 +310,38 @@ test('Facebook login: a first login waits for the owner, who approves it', async
     // a Facebook account has no password: password login with its username fails
     assert.equal((await t.post('/admin/login', { username: 'fb_9001', secret: '' })).headers.get('location'), '/admin/login?err=1');
     void sent;
+  } finally { t.server.close(); }
+});
+
+
+test('admin files: owner uploads an image or PDF, the type is checked, staff cannot reach them', async () => {
+  const t = await start();
+  try {
+    const owner = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
+    const up = (bytes, name, cookie = owner, origin = t.base) => fetch(`${t.base}/admin/files`, { method: 'POST', headers: { 'content-type': 'image/png', 'x-file-name': encodeURIComponent(name), origin, cookie }, body: bytes });
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9]);
+    const r = await up(png, 'Үнэ 2026.png');
+    assert.equal(r.status, 200);
+    const j = await r.json();
+    assert.deepEqual([j.name, j.kind, j.existed], ['Үнэ 2026.png', 'image', false]);
+    assert.equal((await (await up(png, 'again.png')).json()).existed, true, 'same bytes are stored once');
+    const bad = await up(Buffer.from('<svg onload=alert(1)>'), 'x.png');
+    assert.equal(bad.status, 400);
+    assert.match((await bad.json()).error, /PNG, JPG, GIF/);
+    assert.equal((await up(png, 'x.png', owner, 'https://evil.example')).status, 403, 'cross-site upload refused');
+    const got = await t.get(`/admin/files/${j.id}`, owner);
+    assert.equal(got.headers.get('content-type'), 'image/png');
+    assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(Buffer.from(await got.arrayBuffer()), png);
+    assert.equal((await t.get(`/admin/files/${j.id}`)).headers.get('location'), '/admin/login', 'needs login');
+    assert.ok(t.store.audits.some((a) => a.action === 'file_upload'));
+    // staff
+    await t.post('/admin/users', { name: 'Сүхбат', username: 'sukhbat', password: 'chipmo2026sales', role: 'staff' }, owner);
+    const staff = (await t.post('/admin/login', { username: 'sukhbat', secret: 'chipmo2026sales' })).headers.get('set-cookie').split(';')[0];
+    assert.equal((await t.get(`/admin/files/${j.id}`, staff)).status, 403);
+    assert.equal((await up(png, 'y.png', staff)).status, 403);
+    // delete
+    assert.match((await t.post(`/admin/files/${j.id}/delete`, {}, owner)).headers.get('location'), /ok=/);
+    assert.equal((await t.get(`/admin/files/${j.id}`, owner)).status, 404);
   } finally { t.server.close(); }
 });
