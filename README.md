@@ -89,6 +89,8 @@ Chipmo (3 пэйж) болон Entry Accounting пэйжийн Messenger чат�
 
 Startup дээр өөр аппын барьж буй чатуудыг авах: `BOT_TAKE_THREADS_FROM={"<pageId>":"<appId>"}` (`BOT_TAKE_THREADS_LIMIT`, анхдагч 25).
 
+Chipmo-гийн шинэ чатын анхны мессежинд үнийн саналын 11 зургийг автоматаар илгээнэ (story-ний хариу, Click-to-Messenger зар, "Мессеж илгээх" товч бүгд ингэж ирдэг). Унтраах: `BOT_AUTO_PRICE_OFFER=0`. Самбарын зардлын тооцооны үнийг `BOT_MODEL_PRICES={"model":{"input":USD,"output":USD}}` (1M токен тутамд)-ээр өөрчилнө.
+
 ## Аюулгүй байдал
 - MCP URL дотор нууц түлхүүр бий — URL-ыг хэнд ч бүү өг. Алдагдвал `MCP_SECRET`-ийг солиод connector-оо шинэчил.
 - Page token-ууд AES-256-GCM-ээр шифрлэгдэж Postgres-д хадгалагдана.

@@ -100,6 +100,15 @@ export function createPgStore(pool) {
         [since],
       );
     },
+    async usageByModel(since) {
+      const { rows } = await pool.query(
+        `SELECT model, count(*)::int AS calls, coalesce(sum(input_tokens),0)::bigint AS input_tokens,
+                coalesce(sum(output_tokens),0)::bigint AS output_tokens
+         FROM bot_messages WHERE model IS NOT NULL AND created_at > $1 GROUP BY model ORDER BY calls DESC`,
+        [since],
+      );
+      return rows.map((r) => ({ ...r, input_tokens: Number(r.input_tokens), output_tokens: Number(r.output_tokens) }));
+    },
     async daily(days, tzOffsetMinutes = 480) {
       const { rows } = await pool.query(
         `SELECT to_char(date_trunc('day', created_at + make_interval(mins => $2)), 'YYYY-MM-DD') AS day,

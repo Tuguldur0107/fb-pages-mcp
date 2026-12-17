@@ -26,6 +26,7 @@ export const config = {
     hardModel: process.env.BOT_MODEL_HARD || 'claude-sonnet-5-5',
     workerIntervalMs: Number(process.env.BOT_WORKER_INTERVAL_MS || 1000),
     pauseHours: Number(process.env.BOT_PAUSE_HOURS || 24),
+    autoPriceOffer: process.env.BOT_AUTO_PRICE_OFFER !== '0', // send the 11 price images on a new chat's first message
     maxUserMsgsPerDay: Number(process.env.BOT_MAX_USER_MSGS_PER_DAY || 40),
     maxAiCallsPerDay: Number(process.env.BOT_MAX_AI_CALLS_PER_DAY || 2000),
     telegramToken: process.env.TELEGRAM_BOT_TOKEN || '',
