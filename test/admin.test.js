@@ -259,7 +259,7 @@ test('Facebook login: a first login waits for the owner, who approves it', async
     const go = await t.get('/admin/login/facebook');
     const to = new URL(go.headers.get('location'));
     assert.equal(to.host, 'www.facebook.com');
-    assert.equal(to.searchParams.get('scope'), 'public_profile');
+    assert.equal(to.searchParams.get('scope'), 'public_profile,pages_show_list', 'a Business app needs a permission besides public_profile');
     assert.equal(to.searchParams.get('redirect_uri'), 'https://dash.example/admin/login/facebook/callback');
     const state = to.searchParams.get('state');
     const stateCookie = go.headers.get('set-cookie').split(';')[0];
