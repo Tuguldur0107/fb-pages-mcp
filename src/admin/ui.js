@@ -1,0 +1,218 @@
+// Building blocks for the /admin dashboard: page shell, theme, icons, small components and charts.
+// Everything is server-rendered; every value from the database goes through esc().
+
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+export const fmtTime = (t, tzMin = 480) => {
+  if (!t) return '';
+  const d = new Date(new Date(t).getTime() + tzMin * 60_000);
+  return d.toISOString().slice(0, 16).replace('T', ' ');
+};
+
+// "5 мин", "3 цаг", "2 өдөр" (or the date for anything older than a week).
+export function ago(t, tzMin = 480, now = Date.now()) {
+  if (!t) return '';
+  const s = Math.max(0, (now - new Date(t).getTime()) / 1000);
+  if (s < 60) return 'дөнгөж сая';
+  if (s < 3600) return `${Math.floor(s / 60)} мин`;
+  if (s < 86400) return `${Math.floor(s / 3600)} цаг`;
+  if (s < 7 * 86400) return `${Math.floor(s / 86400)} өдөр`;
+  return fmtTime(t, tzMin).slice(0, 10);
+}
+
+const I = (d, extra = '') => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" ${extra}>${d}</svg>`;
+export const icon = {
+  home: I('<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/>'),
+  chat: I('<path d="M4 5.5h16v10H9l-5 4z"/>'),
+  leads: I('<circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 19.5c.8-3.3 3.4-5 6.5-5s5.7 1.7 6.5 5"/><path d="M16 5.5a3.5 3.5 0 0 1 0 6.5M18.5 14.8c1.6.8 2.7 2.4 3 4.7"/>'),
+  help: I('<circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.6"/><circle cx="12" cy="16.9" r=".6" class="dot"/>'),
+  pages: I('<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9h17M8 9v10.5"/>'),
+  moon: I('<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/>'),
+  out: I('<path d="M14 4.5h4.5v15H14"/><path d="M10 8l-4 4 4 4M6 12h9"/>'),
+  back: I('<path d="M15 5l-7 7 7 7"/>'),
+  up: I('<path d="M12 18V6M6.5 11.5 12 6l5.5 5.5"/>'),
+  down: I('<path d="M12 6v12M6.5 12.5 12 18l5.5-5.5"/>'),
+  csv: I('<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19.5h14"/>'),
+  send: I('<path d="M4 12 20 4l-6 16-3-7z"/>'),
+  check: I('<path d="M5 12.5 10 17l9-10"/>'),
+  inbox: I('<path d="M3.5 13.5 6 5.5h12l2.5 8v5h-17z"/><path d="M3.5 13.5h5l1.5 2.5h4l1.5-2.5h5"/>'),
+};
+
+const NAV = [
+  ['overview', '/admin', 'Тойм', icon.home],
+  ['chats', '/admin/conversations', 'Чатууд', icon.chat],
+  ['leads', '/admin/leads', 'Лидүүд', icon.leads],
+  ['questions', '/admin/questions', 'Асуултууд', icon.help],
+  ['pages', '/admin/pages', 'Пэйжүүд', icon.pages],
+];
+
+const CSS = `
+:root{color-scheme:light;--bg:#f4f5f7;--surface:#fff;--surface-2:#f0f2f5;--border:#e3e6ea;--text:#16181d;--text-2:#5b6270;--accent:#2563eb;--accent-ink:#fff;--accent-soft:#e8efff;
+--good:#0a7d33;--good-soft:#e5f5ea;--warn:#a85a00;--warn-soft:#fff3e0;--bad:#c62828;--bad-soft:#fdecea;--c1:#257de0;--c2:#f47230;--shadow:0 1px 2px rgba(16,24,40,.06),0 1px 3px rgba(16,24,40,.08)}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0e1014;--surface:#171a20;--surface-2:#1f232b;--border:#2b303a;--text:#e8eaed;--text-2:#9aa1ad;--accent:#5b8def;--accent-ink:#0e1014;--accent-soft:#1c2945;
+--good:#4cc47a;--good-soft:#16301f;--warn:#f0a43a;--warn-soft:#33260f;--bad:#f07070;--bad-soft:#3a1b1b;--c1:#338ced;--c2:#e76624;--shadow:none}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0e1014;--surface:#171a20;--surface-2:#1f232b;--border:#2b303a;--text:#e8eaed;--text-2:#9aa1ad;--accent:#5b8def;--accent-ink:#0e1014;--accent-soft:#1c2945;
+--good:#4cc47a;--good-soft:#16301f;--warn:#f0a43a;--warn-soft:#33260f;--bad:#f07070;--bad-soft:#3a1b1b;--c1:#338ced;--c2:#e76624;--shadow:none}}
+*{box-sizing:border-box}html,body{margin:0}body{font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}.ic .dot{fill:currentColor}
+.app{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh;background:linear-gradient(to right,var(--surface) 231px,var(--border) 231px,var(--border) 232px,transparent 232px)}
+.side{position:sticky;top:0;height:100vh;background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:16px 12px}
+.brand{display:flex;gap:10px;align-items:center;padding:4px 8px 18px}.logo{width:34px;height:34px;border-radius:9px;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;font-weight:800;font-size:17px}
+.brand b{display:block;font-size:15px}.brand span{font-size:12px;color:var(--text-2)}
+.nav a{display:flex;gap:11px;align-items:center;padding:9px 10px;border-radius:8px;color:var(--text-2);font-weight:500;margin-bottom:2px}
+.nav a:hover{background:var(--surface-2);color:var(--text);text-decoration:none}.nav a.on{background:var(--accent-soft);color:var(--accent)}
+.nav .count{margin-left:auto;background:var(--bad);color:#fff;border-radius:10px;font-size:11px;padding:0 7px;line-height:18px}
+.side .foot{margin-top:auto;display:flex;gap:6px}
+.iconbtn{background:transparent;border:1px solid var(--border);color:var(--text-2);border-radius:8px;padding:7px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:13px}
+.iconbtn:hover{color:var(--text);background:var(--surface-2)}
+.content{min-width:0;display:flex;flex-direction:column}
+.top{display:flex;align-items:center;gap:12px;padding:18px 28px 0}.top h1{font-size:22px;margin:0;letter-spacing:-.01em}.top .sub{color:var(--text-2);font-size:13px}.top .act{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+main{padding:18px 28px 40px;width:100%;max-width:1440px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px 18px;box-shadow:var(--shadow);min-width:0}
+.card h3{margin:0 0 12px;font-size:15px}.card h3 .muted{font-weight:400}
+.stack>*+*{margin-top:16px}.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:16px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.kpi{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;box-shadow:var(--shadow);color:var(--text);display:block}
+a.kpi:hover{border-color:var(--accent);text-decoration:none}.kpi .l{font-size:13px;color:var(--text-2)}.kpi .v{font-size:26px;font-weight:700;letter-spacing:-.02em;margin:2px 0}
+.delta{font-size:12px;color:var(--text-2);display:flex;align-items:center;gap:3px}.delta .ic{width:14px;height:14px}.delta.up{color:var(--good)}.delta.dn{color:var(--bad)}.delta.neutral .ic{display:none}
+.muted{color:var(--text-2);font-size:13px}
+.pill{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:600;white-space:nowrap}
+.pill.bot{background:var(--accent-soft);color:var(--accent)}.pill.human{background:var(--warn-soft);color:var(--warn)}.pill.good{background:var(--good-soft);color:var(--good)}.pill.bad{background:var(--bad-soft);color:var(--bad)}.pill.plain{background:var(--surface-2);color:var(--text-2)}
+.tbl{overflow-x:auto;margin:0 -4px}table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
+tr:last-child td{border-bottom:0}th{font-size:12px;color:var(--text-2);font-weight:600;text-transform:uppercase;letter-spacing:.03em}td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+button,.btn{background:var(--accent);color:var(--accent-ink);border:1px solid transparent;border-radius:8px;padding:8px 14px;font:inherit;font-size:14px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:7px;text-decoration:none;white-space:nowrap}
+button:hover,.btn:hover{filter:brightness(1.06);text-decoration:none}button .ic,.btn .ic{width:17px;height:17px}
+button.sec,.btn.sec{background:var(--surface);color:var(--text);border-color:var(--border)}button.danger{background:var(--bad);color:#fff}
+button[disabled]{opacity:.6;cursor:progress}
+input,select,textarea{font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;width:100%;background:var(--surface);color:var(--text)}
+input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.grow{flex:1}form.inline{display:inline}
+.chips{display:flex;gap:6px;flex-wrap:wrap}.chip{padding:5px 12px;border-radius:999px;border:1px solid var(--border);color:var(--text-2);font-size:13px;font-weight:500;background:var(--surface)}
+.chip:hover{text-decoration:none;color:var(--text)}.chip.on{background:var(--text);border-color:var(--text);color:var(--bg)}
+.flash{padding:10px 14px;border-radius:10px;margin-bottom:16px;font-size:14px;display:flex;gap:8px;align-items:center}.flash.ok{background:var(--good-soft);color:var(--good)}.flash.err{background:var(--bad-soft);color:var(--bad)}
+.empty{text-align:center;padding:36px 16px;color:var(--text-2)}.empty .ic{width:36px;height:36px;stroke-width:1.4;margin-bottom:6px}.empty b{display:block;color:var(--text);margin-bottom:2px}
+.meter{background:var(--surface-2);border-radius:99px;height:8px;overflow:hidden}.meter>span{display:block;height:100%;background:var(--accent);border-radius:99px}.meter.warn>span{background:var(--bad)}
+.legend{display:flex;gap:16px;font-size:13px;color:var(--text-2);margin:-4px 0 8px}.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
+.chart svg{width:100%;height:auto;display:block;overflow:visible}.chart .s1{fill:var(--c1)}.chart .s2{fill:var(--c2)}.chart .gl{stroke:var(--border)}.chart .ax{fill:var(--text-2);font-size:11px}.chart .base{stroke:var(--text-2);opacity:.5}
+.chart g.b:hover path{filter:brightness(1.15)}.chart .hit{fill:transparent}
+.list a.item{display:flex;gap:12px;padding:11px 12px;border-radius:10px;color:var(--text);align-items:flex-start}.list a.item:hover{background:var(--surface-2);text-decoration:none}.list a.item.on{background:var(--accent-soft)}
+.av{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:14px;flex:none;color:#fff}
+.item .main{min-width:0;flex:1}.item .t1{display:flex;gap:8px;align-items:center}.item .t1 b{font-size:14px}.item .t1 .muted{margin-left:auto;font-size:12px}
+.item .t2{color:var(--text-2);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.inbox{display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;align-items:start}
+.inbox .listpane{max-height:calc(100vh - 150px);overflow:auto;padding:10px}.inbox .convpane{display:flex;flex-direction:column;height:calc(100vh - 150px);padding:0;overflow:hidden}
+.convhead{display:flex;gap:12px;align-items:center;padding:14px 18px;border-bottom:1px solid var(--border)}.convhead .who{flex:1;min-width:0}.convhead .act{margin-left:auto;display:flex;gap:8px}
+.leadbar{padding:10px 18px;border-bottom:1px solid var(--border);background:var(--surface-2);font-size:13px}
+.msgs{flex:1;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:6px}
+.msg{max-width:min(78%,560px);padding:9px 13px;border-radius:16px;white-space:pre-wrap;word-wrap:break-word;font-size:14px}
+.msg .meta{display:block;font-size:11px;color:var(--text-2);margin-bottom:2px}
+.msg.user{background:var(--surface-2);align-self:flex-start;border-bottom-left-radius:5px}
+.msg.assistant{background:var(--accent);color:var(--accent-ink);align-self:flex-end;border-bottom-right-radius:5px}.msg.assistant .meta{color:inherit;opacity:.8}
+.msg.staff{background:var(--good-soft);color:var(--text);align-self:flex-end;border-bottom-right-radius:5px}
+.msg.system{align-self:center;background:transparent;color:var(--text-2);font-size:12px;padding:2px 8px}.msg.system .meta{display:none}
+.composer{border-top:1px solid var(--border);padding:12px 18px;display:flex;gap:10px;align-items:flex-end;background:var(--surface)}.composer textarea{resize:none;min-height:42px;max-height:160px}
+details.danger{padding:0 18px 12px;font-size:13px;color:var(--text-2)}details.danger summary{cursor:pointer;padding:6px 0}
+.tabs-m{display:none}
+.login{min-height:100vh;display:grid;place-items:center;padding:16px}.login .card{width:100%;max-width:380px;padding:28px}
+@media (max-width:900px){
+ .app{grid-template-columns:1fr}.side{display:none}
+ .top{padding:14px 16px 0}.top h1{font-size:19px}main{padding:14px 16px 96px}
+ .tabs-m{display:flex;position:fixed;bottom:0;left:0;right:0;background:var(--surface);border-top:1px solid var(--border);z-index:10;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+ .tabs-m a{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--text-2);padding:4px 0}.tabs-m a.on{color:var(--accent)}.tabs-m a:hover{text-decoration:none}
+ .inbox{grid-template-columns:1fr}.inbox .listpane{max-height:none}.inbox.has-conv .listpane{display:none}.inbox:not(.has-conv) .convpane{display:none}
+ .inbox .convpane{height:calc(100vh - 170px)}.kpi .v{font-size:22px}.msg{max-width:88%}.convhead{padding:10px 12px;gap:8px}.convhead .av{display:none}.convhead button{padding:7px 10px;font-size:13px}
+ .app{background:none}.leadbar,.msgs,.composer{padding-left:12px;padding-right:12px}
+ .hide-m{display:none}
+}
+@media (min-width:901px){.only-m{display:none}}
+`;
+
+// Sets the saved theme before paint, disables buttons while a form submits, keeps chats scrolled to the newest message.
+const JS = `
+(function(){var t=localStorage.getItem('theme');if(t)document.documentElement.dataset.theme=t;})();
+document.addEventListener('DOMContentLoaded',function(){
+ var m=document.querySelector('.msgs');if(m)m.scrollTop=m.scrollHeight;
+ document.querySelectorAll('[data-theme-toggle]').forEach(function(b){b.addEventListener('click',function(){
+  var r=document.documentElement,cur=r.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'),n=cur==='dark'?'light':'dark';
+  r.dataset.theme=n;localStorage.setItem('theme',n);});});
+ document.addEventListener('submit',function(e){if(e.defaultPrevented)return;var b=e.target.querySelector('button:not([type=button])');if(b){b.disabled=true;}});
+ var ta=document.querySelector('.composer textarea');if(ta){ta.addEventListener('input',function(){ta.style.height='auto';ta.style.height=Math.min(ta.scrollHeight,160)+'px';});
+  ta.addEventListener('keydown',function(e){if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();ta.form.requestSubmit();}});}
+});`;
+
+function head(title) {
+  return `<!doctype html><html lang="mn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2563eb"><title>${esc(title)} · Chipmo бот</title><style>${CSS}</style><script>${JS}</script></head>`;
+}
+
+/** Full page with the sidebar (desktop) and bottom tabs (phone). opts: { active, sub, actions, badges } */
+export function layout(title, body, { active = '', sub = '', actions = '', badges = {} } = {}) {
+  const nav = NAV.map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span>${badges[k] ? `<span class="count">${esc(badges[k])}</span>` : ''}</a>`).join('');
+  const tabs = NAV.map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span></a>`).join('');
+  return `${head(title)}<body><div class="app">
+<aside class="side"><div class="brand"><div class="logo">C</div><div><b>Chipmo</b><span>Messenger бот</span></div></div>
+<nav class="nav">${nav}</nav>
+<div class="foot"><button type="button" class="iconbtn" data-theme-toggle title="Өнгө солих">${icon.moon}</button>
+<form class="inline" method="post" action="/admin/logout"><button class="iconbtn" title="Гарах">${icon.out}<span>Гарах</span></button></form></div></aside>
+<div class="content"><div class="top"><div><h1>${esc(title)}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
+<div class="act">${actions}<button type="button" class="iconbtn only-m" data-theme-toggle title="Өнгө солих">${icon.moon}</button></div></div>
+<main>${body}</main></div></div><nav class="tabs-m">${tabs}</nav></body></html>`;
+}
+
+export function bare(title, body) {
+  return `${head(title)}<body>${body}</body></html>`;
+}
+
+export const flash = (q) => (q.ok ? `<div class="flash ok">${icon.check}${esc(q.ok)}</div>` : '') + (q.err ? `<div class="flash err">${esc(q.err)}</div>` : '');
+
+export const empty = (ic, title, text = '') => `<div class="empty">${ic}<b>${esc(title)}</b>${text ? `<span>${esc(text)}</span>` : ''}</div>`;
+
+/** KPI card. delta: { now, before } compares today so far with yesterday at the same time. goodUp: is a rise good? */
+export function kpi(label, value, { href = '', now = null, before = null, goodUp = true } = {}) {
+  let d = '';
+  if (now !== null && before !== null) {
+    if (before === 0 && now === 0) d = '<span class="delta neutral">өчигдөртэй адил</span>';
+    else if (before === 0) d = `<span class="delta ${goodUp ? 'up' : 'dn'}">${icon.up}өчигдөр энэ үед 0</span>`;
+    else {
+      const pct = Math.round(((now - before) / before) * 100);
+      const cls = pct === 0 ? 'neutral' : (pct > 0) === goodUp ? 'up' : 'dn';
+      d = `<span class="delta ${cls}">${pct > 0 ? icon.up : pct < 0 ? icon.down : ''}${pct > 0 ? '+' : ''}${pct}% өчигдрөөс</span>`;
+    }
+  }
+  const inner = `<div class="l">${esc(label)}</div><div class="v">${esc(value)}</div>${d}`;
+  return href ? `<a class="kpi" href="${href}">${inner}</a>` : `<div class="kpi">${inner}</div>`;
+}
+
+const AV_COLORS = ['#2563eb', '#0e9f6e', '#d97706', '#db2777', '#7c3aed', '#0891b2', '#dc2626', '#4b5563'];
+export const avatar = (seed, label) => {
+  const n = [...String(seed)].reduce((a, c) => a + c.charCodeAt(0), 0);
+  return `<div class="av" style="background:${AV_COLORS[n % AV_COLORS.length]}">${esc(label)}</div>`;
+};
+
+/** Grouped bar chart as inline SVG. points: [{ label, title, values: [...] }]. Hover a bar for its value. */
+export function barChart(points, names, fmt = (v) => String(v)) {
+  const W = 640; const H = 210; const L = 46; const B = 24; const T = 10; const R = 6;
+  const max = Math.max(1e-9, ...points.flatMap((p) => p.values));
+  const e = 10 ** Math.floor(Math.log10(max));
+  const top = [1, 2, 2.5, 5, 10].map((m) => m * e).find((v) => v >= max);
+  const slot = (W - L - R) / Math.max(1, points.length);
+  const n = names.length; const gap = 2;
+  const bw = Math.max(3, Math.min(22, (slot * 0.72 - gap * (n - 1)) / n));
+  const y = (v) => T + (H - T - B) * (1 - v / top);
+  const grid = [0, top / 2, top].map((v) => `<line class="gl" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="ax" x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${esc(fmt(v))}</text>`).join('');
+  const every = points.length > 10 ? 2 : 1;
+  const bars = points.map((p, i) => {
+    const cx = L + slot * i + slot / 2; const x0 = cx - (n * bw + (n - 1) * gap) / 2;
+    const marks = p.values.map((v, j) => {
+      const h = y(0) - y(v); const x = x0 + j * (bw + gap); const r = Math.min(4, bw / 2, h);
+      return h > 0 ? `<path class="s${j + 1}" d="M${x},${y(0)}V${y(v) + r}Q${x},${y(v)} ${x + r},${y(v)}H${x + bw - r}Q${x + bw},${y(v)} ${x + bw},${y(v) + r}V${y(0)}Z"/>` : '';
+    }).join('');
+    const tip = `${p.title}: ${p.values.map((v, j) => `${names[j]} ${fmt(v)}`).join(', ')}`;
+    const label = i % every === (points.length - 1) % every ? `<text class="ax" x="${cx}" y="${H - 6}" text-anchor="middle">${esc(p.label)}</text>` : '';
+    return `<g class="b"><title>${esc(tip)}</title><rect class="hit" x="${L + slot * i}" y="${T}" width="${slot}" height="${H - T - B}"/>${marks}</g>${label}`;
+  }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(names.join(', '))}">${grid}${bars}<line class="base" x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}"/></svg>`;
+}
+
+export const legend = (names) => `<div class="legend">${names.map((nm, i) => `<span><i style="background:var(--c${i + 1})"></i>${esc(nm)}</span>`).join('')}</div>`;

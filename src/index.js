@@ -105,13 +105,12 @@ async function main() {
   await ensureMediaDir();
   startScheduler();
   mountBot(app);
-  const tz = /^([+-])(\d{2}):(\d{2})$/.exec(config.defaultTz);
   app.use(createAdminRouter({
     secret: config.mcpSecret,
     sessionKey: Buffer.from(config.tokenEncKey, 'hex'),
     store: botStore, messenger: botMessenger, actions: botActions, listPages,
     appId: config.fbAppId,
-    tzOffsetMinutes: tz ? (tz[1] === '-' ? -1 : 1) * (Number(tz[2]) * 60 + Number(tz[3])) : 480,
+    tzOffsetMinutes: config.bot.tzOffsetMinutes, dailyCostUsd: config.bot.dailyCostUsd,
   }));
   app.listen(config.port, () => console.log(`fb-pages-mcp listening on :${config.port}`));
 }

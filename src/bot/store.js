@@ -78,6 +78,7 @@ export function createPgStore(pool) {
     async deleteUserData(convId) {
       const c = await one(`SELECT page_id, psid FROM bot_conversations WHERE id=$1`, [convId]);
       if (!c) return null;
+      await pool.query(`DELETE FROM bot_events WHERE conversation_id=$1`, [convId]);
       const m = await pool.query(`DELETE FROM bot_messages WHERE conversation_id=$1`, [convId]);
       const l = await pool.query(`DELETE FROM bot_leads WHERE page_id=$1 AND psid=$2`, [c.page_id, c.psid]);
       await pool.query(`DELETE FROM jobs WHERE kind='bot_reply' AND payload->>'psid'=$1`, [c.psid]);
@@ -85,27 +86,28 @@ export function createPgStore(pool) {
       return { messages: m.rowCount, leads: l.rowCount };
     },
     /** Totals for the dashboard: since a time, and per day for the last N days. */
-    async stats(since) {
+    async stats(since, until = null) {
       return one(
         `SELECT
-           (SELECT count(*)::int FROM bot_messages WHERE role='user' AND created_at > $1) AS user_messages,
-           (SELECT count(*)::int FROM bot_messages WHERE role='assistant' AND created_at > $1) AS bot_messages,
-           (SELECT count(*)::int FROM bot_messages WHERE role='staff' AND created_at > $1) AS staff_messages,
-           (SELECT count(*)::int FROM bot_messages WHERE model IS NOT NULL AND created_at > $1) AS ai_calls,
-           (SELECT coalesce(sum(input_tokens),0)::bigint FROM bot_messages WHERE created_at > $1) AS input_tokens,
-           (SELECT coalesce(sum(output_tokens),0)::bigint FROM bot_messages WHERE created_at > $1) AS output_tokens,
-           (SELECT count(*)::int FROM bot_leads WHERE created_at > $1) AS leads,
-           (SELECT count(DISTINCT conversation_id)::int FROM bot_messages WHERE role='user' AND created_at > $1) AS active_conversations,
+           (SELECT count(*)::int FROM bot_messages WHERE role='user' AND created_at > $1 AND created_at <= coalesce($2, now())) AS user_messages,
+           (SELECT count(*)::int FROM bot_messages WHERE role='assistant' AND created_at > $1 AND created_at <= coalesce($2, now())) AS bot_messages,
+           (SELECT count(*)::int FROM bot_messages WHERE role='staff' AND created_at > $1 AND created_at <= coalesce($2, now())) AS staff_messages,
+           (SELECT count(*)::int FROM bot_messages WHERE model IS NOT NULL AND created_at > $1 AND created_at <= coalesce($2, now())) AS ai_calls,
+           (SELECT coalesce(sum(input_tokens),0)::bigint FROM bot_messages WHERE created_at > $1 AND created_at <= coalesce($2, now())) AS input_tokens,
+           (SELECT coalesce(sum(output_tokens),0)::bigint FROM bot_messages WHERE created_at > $1 AND created_at <= coalesce($2, now())) AS output_tokens,
+           (SELECT count(*)::int FROM bot_leads WHERE created_at > $1 AND created_at <= coalesce($2, now())) AS leads,
+           (SELECT count(DISTINCT conversation_id)::int FROM bot_messages WHERE role='user' AND created_at > $1 AND created_at <= coalesce($2, now())) AS active_conversations,
            (SELECT count(*)::int FROM bot_conversations WHERE status='human') AS human_conversations`,
-        [since],
+        [since, until],
       );
     },
-    async usageByModel(since) {
+    async usageByModel(since, until = null) {
       const { rows } = await pool.query(
         `SELECT model, count(*)::int AS calls, coalesce(sum(input_tokens),0)::bigint AS input_tokens,
                 coalesce(sum(output_tokens),0)::bigint AS output_tokens
-         FROM bot_messages WHERE model IS NOT NULL AND created_at > $1 GROUP BY model ORDER BY calls DESC`,
-        [since],
+         FROM bot_messages WHERE model IS NOT NULL AND created_at > $1 AND created_at <= coalesce($2, now())
+         GROUP BY model ORDER BY calls DESC`,
+        [since, until],
       );
       return rows.map((r) => ({ ...r, input_tokens: Number(r.input_tokens), output_tokens: Number(r.output_tokens) }));
     },
@@ -120,6 +122,37 @@ export function createPgStore(pool) {
         [days, tzOffsetMinutes],
       );
       return rows;
+    },
+    /** Per day and model token totals, for the cost chart. */
+    async dailyUsage(days, tzOffsetMinutes = 480) {
+      const { rows } = await pool.query(
+        `SELECT to_char(date_trunc('day', created_at + make_interval(mins => $2)), 'YYYY-MM-DD') AS day, model,
+                coalesce(sum(input_tokens),0)::bigint AS input_tokens, coalesce(sum(output_tokens),0)::bigint AS output_tokens
+         FROM bot_messages WHERE model IS NOT NULL AND created_at > now() - make_interval(days => $1)
+         GROUP BY 1, 2 ORDER BY 1`,
+        [days, tzOffsetMinutes],
+      );
+      return rows.map((r) => ({ ...r, input_tokens: Number(r.input_tokens), output_tokens: Number(r.output_tokens) }));
+    },
+    async addEvent(convId, kind, { question = null, detail = null } = {}) {
+      await pool.query(`INSERT INTO bot_events (conversation_id, kind, question, detail) VALUES ($1,$2,$3,$4)`, [convId, kind, question, detail]);
+    },
+    async hasEventSince(kind, since) {
+      return !!(await one(`SELECT 1 AS x FROM bot_events WHERE kind=$1 AND created_at > $2 LIMIT 1`, [kind, since]));
+    },
+    async listEvents({ kinds, resolved = false, brand = null, limit = 100 }) {
+      const { rows } = await pool.query(
+        `SELECT e.id::int AS id, e.conversation_id::int AS conversation_id, e.kind, e.question, e.detail, e.resolved_at, e.created_at,
+                c.brand, c.page_id, p.name AS page_name
+         FROM bot_events e LEFT JOIN bot_conversations c ON c.id=e.conversation_id LEFT JOIN pages p ON p.id=c.page_id
+         WHERE e.kind = ANY($1) AND (e.resolved_at IS NOT NULL) = $2 AND ($3::text IS NULL OR c.brand=$3)
+         ORDER BY e.id DESC LIMIT $4`,
+        [kinds, resolved, brand, limit],
+      );
+      return rows;
+    },
+    async resolveEvent(id) {
+      return (await pool.query(`UPDATE bot_events SET resolved_at=now() WHERE id=$1 AND resolved_at IS NULL`, [id])).rowCount === 1;
     },
     async listLeads({ brand, limit }) {
       const { rows } = await pool.query(

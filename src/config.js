@@ -5,6 +5,12 @@ function req(name) {
   return v;
 }
 
+// "+08:00" -> 480 (minutes east of UTC)
+export function tzOffsetMinutes(v) {
+  const tz = /^([+-])(\d{2}):(\d{2})$/.exec(v || '');
+  return tz ? (tz[1] === '-' ? -1 : 1) * (Number(tz[2]) * 60 + Number(tz[3])) : 480;
+}
+
 export const config = {
   port: Number(process.env.PORT || 8080),
   baseUrl: (process.env.BASE_URL || '').replace(/\/$/, ''),
@@ -29,6 +35,8 @@ export const config = {
     autoPriceOffer: process.env.BOT_AUTO_PRICE_OFFER !== '0', // send the 11 price images on a new chat's first message
     maxUserMsgsPerDay: Number(process.env.BOT_MAX_USER_MSGS_PER_DAY || 40),
     maxAiCallsPerDay: Number(process.env.BOT_MAX_AI_CALLS_PER_DAY || 2000),
+    dailyCostUsd: Number(process.env.BOT_DAILY_COST_USD ?? 5), // 0 turns the daily AI cost limit off
+    tzOffsetMinutes: tzOffsetMinutes(process.env.DEFAULT_TZ_OFFSET || '+08:00'),
     telegramToken: process.env.TELEGRAM_BOT_TOKEN || '',
     telegramChatId: process.env.TELEGRAM_CHAT_ID || '',
   },

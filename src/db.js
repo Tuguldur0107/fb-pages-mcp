@@ -64,6 +64,17 @@ export async function migrate() {
       need        TEXT,
       created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    -- Things the bot could not handle (handoffs, unknown questions, caps), for the dashboard.
+    CREATE TABLE IF NOT EXISTS bot_events (
+      id               BIGSERIAL PRIMARY KEY,
+      conversation_id  BIGINT,
+      kind             TEXT NOT NULL,              -- handoff | unknown | cap
+      question         TEXT,
+      detail           TEXT,
+      resolved_at      TIMESTAMPTZ,
+      created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS bot_events_kind_idx ON bot_events (kind, created_at);
     CREATE TABLE IF NOT EXISTS bot_assets (
       key            TEXT PRIMARY KEY,             -- page_id:file:sha1 -> reusable Messenger attachment_id
       attachment_id  TEXT NOT NULL,

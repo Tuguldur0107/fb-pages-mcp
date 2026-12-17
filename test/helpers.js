@@ -1,6 +1,6 @@
 // In-memory store with the same shape as src/bot/store.js, plus fakes for the outside world.
 export function memoryStore() {
-  const s = { convs: [], msgs: [], leads: [], assets: new Map(), jobs: [] };
+  const s = { convs: [], msgs: [], leads: [], assets: new Map(), jobs: [], events: [] };
   return {
     s,
     async enqueue(pageId, p) { if (s.jobs.some((j) => j.mid === p.mid)) return false; s.jobs.push({ pageId, ...p }); return true; },
@@ -10,9 +10,9 @@ export function memoryStore() {
       return { ...c };
     },
     async getConversation(id) { return s.convs.find((c) => c.id === id) || null; },
-    async addMessage(convId, role, text, { mid = null, model = null } = {}) {
+    async addMessage(convId, role, text, { mid = null, model = null, inputTokens = null, outputTokens = null } = {}) {
       if (mid && s.msgs.some((m) => m.mid === mid)) return false;
-      s.msgs.push({ conversation_id: convId, role, text, mid, model, created_at: new Date() });
+      s.msgs.push({ conversation_id: convId, role, text, mid, model, input_tokens: inputTokens, output_tokens: outputTokens, created_at: new Date() });
       return true;
     },
     async recentMessages(convId, n) { return s.msgs.filter((m) => m.conversation_id === convId).slice(-n); },
@@ -22,6 +22,16 @@ export function memoryStore() {
     async hasMessageSince(convId, role, text, since) { return s.msgs.some((m) => m.conversation_id === convId && m.role === role && m.text === text && m.created_at > since); },
     async lastUserMessageAt(convId) { const u = s.msgs.filter((m) => m.conversation_id === convId && m.role === 'user'); return u.length ? u[u.length - 1].created_at : null; },
     async saveLead(l) { s.leads.push(l); },
+    async usageByModel(since) {
+      const by = new Map();
+      for (const m of s.msgs.filter((x) => x.model && x.created_at > since)) {
+        const u = by.get(m.model) || { model: m.model, calls: 0, input_tokens: 0, output_tokens: 0 };
+        u.calls++; u.input_tokens += m.input_tokens || 0; u.output_tokens += m.output_tokens || 0; by.set(m.model, u);
+      }
+      return [...by.values()];
+    },
+    async addEvent(convId, kind, { question = null, detail = null } = {}) { s.events.push({ id: s.events.length + 1, conversation_id: convId, kind, question, detail, created_at: new Date() }); },
+    async hasEventSince(kind, since) { return s.events.some((e) => e.kind === kind && e.created_at > since); },
     async assetGet(k) { return s.assets.get(k) || null; },
     async assetSet(k, v) { s.assets.set(k, v); },
   };

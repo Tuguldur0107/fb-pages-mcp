@@ -1,9 +1,21 @@
 // Processes one queued Messenger event (a bot_reply job payload).
 import path from 'node:path';
+import { costUsd } from './pricing.js';
 
 export const PRICE_OFFER_MARKER = '[Үнийн саналын 11 зураг илгээсэн]';
 export const HANDOFF_TEXT = 'Таны асуултыг манай менежерт дамжууллаа. Менежер удахгүй холбогдоно.';
 const HOUR = 3600_000;
+
+// Start of the current day in the given offset (minutes east of UTC), as a UTC Date.
+export function startOfDay(now, tzOffsetMinutes = 480) {
+  const local = new Date(now.getTime() + tzOffsetMinutes * 60_000);
+  local.setUTCHours(0, 0, 0, 0);
+  return new Date(local.getTime() - tzOffsetMinutes * 60_000);
+}
+
+export async function costSince(store, since) {
+  return (await store.usageByModel(since)).reduce((sum, u) => sum + (costUsd(u.model, u.input_tokens, u.output_tokens) || 0), 0);
+}
 
 export function priceOfferFiles(assetsDir) {
   return Array.from({ length: 11 }, (_, i) => path.join(assetsDir, 'bizpro', `chipmo-une-sanal-${String(i + 1).padStart(2, '0')}.png`));
@@ -45,9 +57,25 @@ export async function handleEvent(ev, deps) {
   }
   const dayAgo = new Date(now.getTime() - 24 * HOUR);
   if ((await store.countUserMessagesSince(conv.id, dayAgo)) > deps.maxUserMsgsPerDay) return { skipped: 'user daily cap' };
-  if ((await store.countAiCallsSince(dayAgo)) >= deps.maxAiCallsPerDay) {
-    await notify.send(`⚠️ Messenger бот: өдрийн AI хязгаар (${deps.maxAiCallsPerDay}) хүрлээ.`);
-    return { skipped: 'ai daily cap' };
+  // Daily AI limits: past either one the bot stops calling the model, tells the customer a manager
+  // will answer, and hands the chat to staff. Staff get one alert per day.
+  const today = startOfDay(now, deps.tzOffsetMinutes ?? 480);
+  let cap = null;
+  if ((await store.countAiCallsSince(dayAgo)) >= deps.maxAiCallsPerDay) cap = `AI дуудлагын хязгаар (${deps.maxAiCallsPerDay}/өдөр)`;
+  else if (deps.dailyCostUsd > 0) {
+    const spent = await costSince(store, today);
+    if (spent >= deps.dailyCostUsd) cap = `AI зардлын хязгаар ($${deps.dailyCostUsd}/өдөр, өнөөдөр $${spent.toFixed(2)})`;
+  }
+  if (cap) {
+    if (!(await store.hasEventSince('cap', today))) {
+      await notify.send(`⚠️ Messenger бот: ${cap} хүрлээ. Бот маргааш хүртэл шинэ чатуудыг ажилтанд шилжүүлнэ.`);
+    }
+    await store.addEvent(conv.id, 'cap', { question: ev.text, detail: cap });
+    await deps.messenger.sendText(ev.page_id, ev.psid, HANDOFF_TEXT);
+    await store.addMessage(conv.id, 'assistant', HANDOFF_TEXT);
+    await store.setStatus(conv.id, 'human', pauseUntil);
+    await notify.send(`🙋 Хүн хэрэгтэй (${brand.name} · PSID ${ev.psid})\nШалтгаан: ${cap}\nХэрэглэгч: ${ev.text}`);
+    return { skipped: 'ai daily cap', handedOff: true };
   }
 
   await deps.messenger.typing(ev.page_id, ev.psid);
@@ -92,8 +120,13 @@ export async function handleEvent(ev, deps) {
     }
   }
 
+  for (const a of out.actions.filter((x) => x.name === 'note_unknown_question')) {
+    await store.addEvent(conv.id, 'unknown', { question: a.input?.question || ev.text, detail: a.input?.missing || null });
+  }
+
   const handoff = out.actions.find((x) => x.name === 'handoff_to_human');
   if (handoff) {
+    await store.addEvent(conv.id, 'handoff', { question: ev.text, detail: handoff.input?.reason || null });
     await store.setStatus(conv.id, 'human', pauseUntil);
     await notify.send(`🙋 Хүн хэрэгтэй (${who})\nШалтгаан: ${handoff.input?.reason || '-'}\nХэрэглэгч: ${ev.text}\nPage Inbox-оос хариулна уу. Бот энэ ярианд ${deps.pauseHours} цаг дуугүй.`);
   }
