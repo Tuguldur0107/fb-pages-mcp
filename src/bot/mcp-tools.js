@@ -1,9 +1,8 @@
 // MCP tools to watch and steer the Messenger bot from Claude chat.
 import { z } from 'zod';
-import { botStore, botMessenger } from './index.js';
+import { botStore, botMessenger, botActions } from './index.js';
 import { config } from '../config.js';
 
-const HOUR = 3600_000;
 
 export function registerBotTools(server, { wrap, resolvePages }) {
   server.registerTool('list_conversations', {
@@ -36,8 +35,7 @@ export function registerBotTools(server, { wrap, resolvePages }) {
     description: 'Stop the bot answering this chat (a person takes over) for the given hours (default 24).',
     inputSchema: { conversation_id: z.number().int(), hours: z.number().min(1).max(720).optional() },
   }, wrap(async ({ conversation_id, hours = config.bot.pauseHours }) => {
-    const until = new Date(Date.now() + hours * HOUR);
-    await botStore.setStatus(conversation_id, 'human', until);
+    const until = await botActions.pause(conversation_id, hours);
     return { conversation_id, status: 'human', paused_until: until.toISOString() };
   }));
 
@@ -46,7 +44,7 @@ export function registerBotTools(server, { wrap, resolvePages }) {
     description: 'Let the bot answer this chat again.',
     inputSchema: { conversation_id: z.number().int() },
   }, wrap(async ({ conversation_id }) => {
-    await botStore.setStatus(conversation_id, 'bot', null);
+    await botActions.resume(conversation_id);
     return { conversation_id, status: 'bot' };
   }));
 
@@ -62,16 +60,7 @@ export function registerBotTools(server, { wrap, resolvePages }) {
     description: 'Sends this exact text to the customer as the Page, and pauses the bot in that chat for 24 hours. Only within 24 hours of the customer\'s last message (Messenger policy).',
     inputSchema: { conversation_id: z.number().int(), text: z.string().min(1).max(2000) },
   }, wrap(async ({ conversation_id, text }) => {
-    const c = await botStore.getConversation(conversation_id);
-    if (!c) throw new Error(`Conversation ${conversation_id} not found`);
-    const last = await botStore.lastUserMessageAt(conversation_id);
-    if (!last || Date.now() - new Date(last).getTime() > 24 * HOUR) {
-      throw new Error('The customer last wrote more than 24 hours ago; Messenger policy does not allow a normal reply now.');
-    }
-    await botMessenger.sendText(c.page_id, c.psid, text);
-    await botStore.addMessage(conversation_id, 'staff', text);
-    const until = new Date(Date.now() + config.bot.pauseHours * HOUR);
-    await botStore.setStatus(conversation_id, 'human', until);
+    const until = await botActions.replyManual(conversation_id, text);
     return { sent: true, conversation_id, bot_paused_until: until.toISOString() };
   }));
 

@@ -13,6 +13,7 @@ import { createNotifier } from './notify.js';
 import { brandForPage } from './brands.js';
 import { checkPages } from './pagecheck.js';
 import { systemPromptFor } from './prompt.js';
+import { createBotActions } from './actions.js';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
 export const ASSETS_DIR = path.join(ROOT, 'assets');
@@ -20,6 +21,7 @@ export const ASSETS_DIR = path.join(ROOT, 'assets');
 export const botStore = createPgStore(pool);
 export const botNotify = createNotifier({ token: config.bot.telegramToken, chatId: config.bot.telegramChatId });
 export const botMessenger = createMessenger({ graphVersion: config.graphVersion, getPageToken, store: botStore });
+export const botActions = createBotActions({ store: botStore, messenger: botMessenger, pauseHours: config.bot.pauseHours });
 
 export function botEnabled() {
   return !!(config.bot.anthropicKey && config.bot.verifyToken && config.fbAppSecret);

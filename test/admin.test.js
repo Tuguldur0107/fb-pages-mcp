@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+
+import { createAdminRouter } from '../src/admin.js';
+import { createBotActions } from '../src/bot/actions.js';
+
+function fakes() {
+  const now = new Date();
+  const conv = { id: 1, page_id: 'P1', psid: '555', brand: 'chipmo', status: 'bot', paused_until: null, updated_at: now };
+  const msgs = [{ role: 'user', text: 'hi <b>', created_at: now }];
+  const calls = [];
+  const store = {
+    async stats() { return { user_messages: 1, bot_messages: 1, staff_messages: 0, ai_calls: 1, input_tokens: 10, output_tokens: 5, leads: 1, active_conversations: 1, human_conversations: 0 }; },
+    async daily() { return [{ day: '2026-12-17', user_messages: 1, bot_messages: 1, ai_calls: 1 }]; },
+    async listConversations() { return [{ ...conv, page_name: 'Chipmo', last_message: 'hi <b>' }]; },
+    async getConversation(id) { return id === 1 ? conv : null; },
+    async recentMessages() { return msgs; },
+    async listLeads() { return [{ page_id: 'P1', psid: '555', brand: 'chipmo', name: '=HYPERLINK("x")', phone: '9911', company: 'A', need: 'RFID', created_at: now }]; },
+    async lastUserMessageAt() { return now; },
+    async addMessage(id, role, text) { msgs.push({ role, text, created_at: new Date() }); calls.push(['add', role, text]); },
+    async setStatus(id, status, until) { conv.status = status; conv.paused_until = until; calls.push(['status', status]); },
+    async deleteUserData() { return { messages: 1, leads: 1 }; },
+  };
+  const messenger = {
+    async sendText(pageId, psid, text) { calls.push(['send', pageId, psid, text]); },
+    async diagnose() { return { subscribed_apps: [{ name: 'pages-mcp', fields: ['messages'] }], messenger_profile: { ice_breakers: [{ call_to_actions: [{ question: 'Үнэ?' }] }] } }; },
+    async recentThreads() { return [{ updated_time: now.toISOString(), psid: '555', name: 'Bat', owner_app_id: '999' }]; },
+    async setIceBreakers(pageId, qs) { calls.push(['ice', pageId, qs]); },
+    async takeThreadControl(pageId, psid) { calls.push(['take', pageId, psid]); },
+    async subscribePage(pageId) { calls.push(['sub', pageId]); },
+  };
+  const actions = createBotActions({ store, messenger, pauseHours: 24 });
+  return { store, messenger, actions, calls };
+}
+
+async function start() {
+  const f = fakes();
+  const app = express();
+  app.use(createAdminRouter({ secret: 's3cret', sessionKey: Buffer.alloc(32, 7), ...f, listPages: async () => [{ id: 'P1', name: 'Chipmo' }], appId: '111' }));
+  const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const post = (path, body, cookie, origin = base) => fetch(base + path, {
+    method: 'POST', redirect: 'manual',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', origin, ...(cookie ? { cookie } : {}) },
+    body: new URLSearchParams(body).toString(),
+  });
+  const get = (path, cookie) => fetch(base + path, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+  return { ...f, server, base, post, get };
+}
+
+test('admin requires login and accepts only the right secret', async () => {
+  const t = await start();
+  try {
+    assert.equal((await t.get('/admin')).headers.get('location'), '/admin/login');
+    const bad = await t.post('/admin/login', { secret: 'nope' });
+    assert.equal(bad.headers.get('location'), '/admin/login?err=1');
+    const ok = await t.post('/admin/login', { secret: 's3cret' });
+    const cookie = ok.headers.get('set-cookie');
+    assert.match(cookie, /HttpOnly; Secure; SameSite=Strict/);
+    const sess = cookie.split(';')[0];
+    const home = await t.get('/admin', sess);
+    assert.equal(home.status, 200);
+    const html = await home.text();
+    assert.ok(html.includes('Өнөөдөр'));
+    assert.ok(html.includes('hi &lt;b&gt;'), 'customer text is escaped');
+    assert.equal((await t.get('/admin', 'admin_session=123.forged')).status, 303);
+  } finally { t.server.close(); }
+});
+
+test('admin actions: reply pauses the bot, cross-site POST is refused, CSV is safe', async () => {
+  const t = await start();
+  try {
+    const sess = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
+    assert.equal((await t.post('/admin/c/1/reply', { text: 'Сайн байна уу' }, sess, 'https://evil.example')).status, 403);
+    const r = await t.post('/admin/c/1/reply', { text: 'Сайн байна уу' }, sess);
+    assert.match(r.headers.get('location'), /^\/admin\/c\/1\?ok=/);
+    assert.deepEqual(t.calls.find((c) => c[0] === 'send'), ['send', 'P1', '555', 'Сайн байна уу']);
+    assert.ok(t.calls.some((c) => c[0] === 'status' && c[1] === 'human'));
+    await t.post('/admin/c/1/resume', {}, sess);
+    assert.deepEqual(t.calls.at(-1), ['status', 'bot']);
+    await t.post('/admin/pages/P1/take', { psid: '555' }, sess);
+    assert.deepEqual(t.calls.at(-1), ['take', 'P1', '555']);
+    assert.equal((await t.post('/admin/pages/OTHER/take', { psid: '555' }, sess)).status, 404);
+    await t.post('/admin/pages/P1/ice', { q0: 'A?', q1: '', q2: 'B?' }, sess);
+    assert.deepEqual(t.calls.at(-1), ['ice', 'P1', ['A?', 'B?']]);
+    const csv = await (await t.get('/admin/leads?format=csv', sess)).text();
+    assert.ok(csv.includes(`"'=HYPERLINK(""x"")"`), 'formula is neutralised');
+    const pages = await (await t.get('/admin/pages', sess)).text();
+    assert.ok(pages.includes('Өөр апп 999'));
+  } finally { t.server.close(); }
+});

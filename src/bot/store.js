@@ -84,6 +84,34 @@ export function createPgStore(pool) {
       await pool.query(`DELETE FROM bot_conversations WHERE id=$1`, [convId]);
       return { messages: m.rowCount, leads: l.rowCount };
     },
+    /** Totals for the dashboard: since a time, and per day for the last N days. */
+    async stats(since) {
+      return one(
+        `SELECT
+           (SELECT count(*)::int FROM bot_messages WHERE role='user' AND created_at > $1) AS user_messages,
+           (SELECT count(*)::int FROM bot_messages WHERE role='assistant' AND created_at > $1) AS bot_messages,
+           (SELECT count(*)::int FROM bot_messages WHERE role='staff' AND created_at > $1) AS staff_messages,
+           (SELECT count(*)::int FROM bot_messages WHERE model IS NOT NULL AND created_at > $1) AS ai_calls,
+           (SELECT coalesce(sum(input_tokens),0)::bigint FROM bot_messages WHERE created_at > $1) AS input_tokens,
+           (SELECT coalesce(sum(output_tokens),0)::bigint FROM bot_messages WHERE created_at > $1) AS output_tokens,
+           (SELECT count(*)::int FROM bot_leads WHERE created_at > $1) AS leads,
+           (SELECT count(DISTINCT conversation_id)::int FROM bot_messages WHERE role='user' AND created_at > $1) AS active_conversations,
+           (SELECT count(*)::int FROM bot_conversations WHERE status='human') AS human_conversations`,
+        [since],
+      );
+    },
+    async daily(days, tzOffsetMinutes = 480) {
+      const { rows } = await pool.query(
+        `SELECT to_char(date_trunc('day', created_at + make_interval(mins => $2)), 'YYYY-MM-DD') AS day,
+                count(*) FILTER (WHERE role='user')::int AS user_messages,
+                count(*) FILTER (WHERE role='assistant')::int AS bot_messages,
+                count(*) FILTER (WHERE model IS NOT NULL)::int AS ai_calls
+         FROM bot_messages WHERE created_at > now() - make_interval(days => $1)
+         GROUP BY 1 ORDER BY 1 DESC`,
+        [days, tzOffsetMinutes],
+      );
+      return rows;
+    },
     async listLeads({ brand, limit }) {
       const { rows } = await pool.query(
         `SELECT id::int AS id, page_id, psid, brand, name, phone, company, need, created_at FROM bot_leads
