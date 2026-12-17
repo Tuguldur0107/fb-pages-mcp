@@ -80,3 +80,23 @@ test('messenger diagnose and ice breakers call the right Graph endpoints', async
   const del = calls.find((c) => c.method === 'DELETE');
   assert.deepEqual(JSON.parse(del.body), { fields: ['ice_breakers'] });
 });
+
+test('recentThreads reads conversations and thread owners', async () => {
+  const { createMessenger } = await import('../src/bot/messenger.js');
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    const u = new URL(url);
+    if (u.pathname.endsWith('/conversations')) {
+      return new Response(JSON.stringify({ data: [{ updated_time: 'T', participants: { data: [{ id: '555', name: 'Bat' }, { id: 'P1', name: 'Page' }] } }] }));
+    }
+    if (u.pathname.endsWith('/me/thread_owner')) {
+      assert.equal(u.searchParams.get('recipient'), '555');
+      return new Response(JSON.stringify({ data: [{ thread_owner: { app_id: 42 } }] }));
+    }
+    return new Response('{}', { status: 404 });
+  };
+  const m = createMessenger({ graphVersion: 'v99.0', getPageToken: async () => 'tok', store: {}, fetchImpl });
+  const threads = await m.recentThreads('P1', 1);
+  assert.deepEqual(threads, [{ updated_time: 'T', psid: '555', name: 'Bat', owner_app_id: '42' }]);
+});

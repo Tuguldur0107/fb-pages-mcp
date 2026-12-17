@@ -28,3 +28,23 @@ test('checkPages logs apps and sets ice breakers only when they differ', async (
   assert.deepEqual(set, [['103941191433888', ['Шинэ?']]]);
   assert.ok(logs.some((l) => l.includes('skipped (page not connected)')));
 });
+
+test('checkPages logs who controls the latest threads', async () => {
+  const logs = [];
+  const messenger = {
+    async diagnose() { return { subscribed_apps: [], messenger_profile: {} }; },
+    async recentThreads(pageId) {
+      if (pageId !== '103941191433888') return [];
+      return [
+        { updated_time: 't1', psid: '1', owner_app_id: '940962528621484' },
+        { updated_time: 't2', psid: '2', owner_app_id: '1705417237915981' },
+        { updated_time: 't3', psid: '3', owner_app_id: '' },
+      ];
+    },
+  };
+  await checkPages({ messenger, env: { FB_APP_ID: '1705417237915981' }, log: (l) => logs.push(l) });
+  assert.ok(logs.some((l) => l.includes('t1: controlled by app 940962528621484')));
+  assert.ok(logs.some((l) => l.includes('t2: controlled by this app')));
+  assert.ok(logs.some((l) => l.includes('t3: controlled by none (page inbox)')));
+  assert.ok(!logs.some((l) => l.includes('psid')));
+});

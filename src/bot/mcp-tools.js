@@ -110,6 +110,28 @@ export function registerBotTools(server, { wrap, resolvePages }) {
     return { page: p.name, ice_breakers: questions, ...(await botMessenger.diagnose(p.id)) };
   }));
 
+  server.registerTool('bot_thread_owners', {
+    title: 'Who controls the latest Messenger threads',
+    description: 'Lists the latest Messenger threads of a Page (customer name, psid, last update) and which app controls each one. A thread controlled by another app never reaches the bot.',
+    inputSchema: { page: z.string().describe('Page id or name'), limit: z.number().int().min(1).max(25).optional() },
+    annotations: { readOnlyHint: true },
+  }, wrap(async ({ page, limit = 5 }) => {
+    const [p] = await resolvePages([page]);
+    const threads = await botMessenger.recentThreads(p.id, limit);
+    const me = String(config.fbAppId || process.env.FB_APP_ID || '');
+    return { page: p.name, this_app_id: me, threads: threads.map((t) => ({ ...t, controlled_by_this_app: t.owner_app_id === me })) };
+  }));
+
+  server.registerTool('bot_take_thread_control', {
+    title: 'Give one Messenger thread to the bot',
+    description: 'Takes control of one thread (by psid from bot_thread_owners) away from another app, so the bot receives its messages. The app must be allowed to take control in the Page conversation routing settings.',
+    inputSchema: { page: z.string().describe('Page id or name'), psid: z.string().describe('Customer psid from bot_thread_owners') },
+  }, wrap(async ({ page, psid }) => {
+    const [p] = await resolvePages([page]);
+    const res = await botMessenger.takeThreadControl(p.id, psid);
+    return { page: p.name, psid, ...res };
+  }));
+
   server.registerTool('bot_subscribe_page', {
     title: 'Subscribe Pages to the Messenger webhook',
     description: 'Subscribes the app to messages, messaging_postbacks and message_echoes on the given Pages so the bot receives chats. Needs pages_messaging and pages_manage_metadata (log in again via /auth/login after adding them).',

@@ -22,6 +22,7 @@ const currentQuestions = (profile) => (profile?.ice_breakers?.[0]?.call_to_actio
  * (another app can take messages away from this one), and apply BOT_ICE_BREAKERS if set.
  */
 export async function checkPages({ messenger, env = process.env, log = console.log }) {
+  const myApp = String(env.FB_APP_ID || '');
   const wanted = parseIceBreakers(env.BOT_ICE_BREAKERS);
   for (const pageId of Object.keys(PAGE_BRANDS)) {
     let d;
@@ -30,6 +31,15 @@ export async function checkPages({ messenger, env = process.env, log = console.l
     const prof = d.messenger_profile || {};
     log(`[bot] page ${pageId} subscribed apps: ${apps || 'none'}`);
     log(`[bot] page ${pageId} ice breakers: ${JSON.stringify(currentQuestions(prof))}; greeting: ${JSON.stringify(prof.greeting || null)}; get_started: ${prof.get_started ? 'set' : 'none'}${d.messenger_profile_error ? `; profile error: ${d.messenger_profile_error}` : ''}`);
+    if (messenger.recentThreads) {
+      try {
+        const threads = await messenger.recentThreads(pageId, 3);
+        for (const t of threads) {
+          const owner = t.owner_error ? `error: ${t.owner_error}` : (t.owner_app_id ? (t.owner_app_id === myApp ? `this app (${t.owner_app_id})` : `app ${t.owner_app_id}`) : 'none (page inbox)');
+          log(`[bot] page ${pageId} thread updated ${t.updated_time}: controlled by ${owner}`);
+        }
+      } catch (e) { log(`[bot] page ${pageId} threads not read: ${e.message}`); }
+    }
     if (wanted[pageId] && JSON.stringify(wanted[pageId]) !== JSON.stringify(currentQuestions(prof))) {
       try {
         await messenger.setIceBreakers(pageId, wanted[pageId]);

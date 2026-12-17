@@ -62,6 +62,32 @@ export function createMessenger({ graphVersion, getPageToken, store, fetchImpl =
       } catch (e) { out.messenger_profile_error = e.message; }
       return out;
     },
+    /**
+     * Latest Messenger threads of the Page and which app controls each one (conversation routing).
+     * A thread controlled by another app never reaches this app's webhook.
+     */
+    async recentThreads(pageId, limit = 3) {
+      const conv = await req(pageId, 'GET', `${pageId}/conversations`, {
+        query: { platform: 'messenger', fields: 'participants,updated_time', limit: String(limit) },
+      });
+      const out = [];
+      for (const c of conv.data || []) {
+        const user = (c.participants?.data || []).find((p) => String(p.id) !== String(pageId)) || {};
+        const t = { updated_time: c.updated_time, psid: user.id, name: user.name };
+        if (user.id) {
+          try {
+            const o = await req(pageId, 'GET', 'me/thread_owner', { query: { recipient: String(user.id) } });
+            t.owner_app_id = String(o.data?.[0]?.thread_owner?.app_id ?? '');
+          } catch (e) { t.owner_error = e.message; }
+        }
+        out.push(t);
+      }
+      return out;
+    },
+    /** Make this app the controller of one thread (needs the app to be allowed to take control in conversation routing). */
+    async takeThreadControl(pageId, psid) {
+      return req(pageId, 'POST', 'me/take_thread_control', { body: { recipient: { id: String(psid) }, metadata: 'pages-mcp bot' } });
+    },
     /** Replace the Page's ice breakers (conversation starters). Empty list removes them. */
     async setIceBreakers(pageId, questions) {
       if (!questions.length) return req(pageId, 'DELETE', 'me/messenger_profile', { body: { fields: ['ice_breakers'] } });
