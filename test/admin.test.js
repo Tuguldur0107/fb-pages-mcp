@@ -32,6 +32,9 @@ function fakes() {
     async createUser(u) { if (this.users.some((x) => x.username === u.username)) return null; const id = this.users.length + 1; this.users.push({ id, username: u.username, name: u.name, role: u.role, active: true, password_hash: u.passwordHash }); return { id }; },
     async updateUser(id, v) { const u = this.users.find((x) => x.id === id); if (!u) return false; if (v.role) u.role = v.role; if (v.active !== undefined && v.active !== null) u.active = v.active; if (v.passwordHash) u.password_hash = v.passwordHash; return true; },
     async touchLogin() {},
+    async getUserByFb(fbId) { return this.users.find((x) => x.fb_id === fbId) || null; },
+    async requestFbUser({ fbId, name }) { if (this.users.some((x) => x.fb_id === fbId)) return null; const id = this.users.length + 1; this.users.push({ id, username: `fb_${fbId}`, name, role: 'staff', active: false, pending: true, fb_id: fbId, password_hash: null, created_at: new Date() }); return { id }; },
+    async decideUser(id, { approve, role }) { const u = this.users.find((x) => x.id === id && x.pending); if (!u) return false; u.pending = false; u.active = !!approve; if (role) u.role = role; return true; },
     async getSetting(k) { return this.saved.get(k) ?? null; },
     async setSetting(k, v) { this.saved.set(k, v); calls.push(['setting', k]); },
     async listConversations() { return [{ ...conv, page_name: 'Chipmo', last_message: 'hi <b>' }]; },
@@ -58,7 +61,11 @@ function fakes() {
 async function start() {
   const f = fakes();
   const app = express();
-  app.use(createAdminRouter({ secret: 's3cret', sessionKey: Buffer.alloc(32, 7), ...f, settings: createSettings({ store: f.store, env: {} }), notify: { async diagnose() { return { bot: '@ChipmoBot', chatId: '-55', error: 'Bad Request: chat not found', hint: 'нэмэгдээгүй <x>' }; }, lastResult: () => null, async send() { return false; } }, brandForPage: (id) => (id === 'P1' ? { priceOffer: true } : null), listPages: async () => [{ id: 'P1', name: 'Chipmo' }], appId: '111' }));
+  app.use(createAdminRouter({ secret: 's3cret', sessionKey: Buffer.alloc(32, 7), ...f, settings: createSettings({ store: f.store, env: {} }), notify: { async diagnose() { return { bot: '@ChipmoBot', chatId: '-55', error: 'Bad Request: chat not found', hint: 'нэмэгдээгүй <x>' }; }, lastResult: () => null, async send() { return false; } }, brandForPage: (id) => (id === 'P1' ? { priceOffer: true } : null), listPages: async () => [{ id: 'P1', name: 'Chipmo' }], appId: '111',
+    publicBase: 'https://dash.example',
+    fbLogin: { appId: '111', graphVersion: 'v21.0',
+      async exchange(code, redirectUri) { f.calls.push(['fb_exchange', code, redirectUri]); if (code === 'bad') throw new Error('expired'); return { access_token: `tok-${code}` }; },
+      async me(token) { return token === 'tok-c1' ? { id: '9001', name: 'Дөлгөөн <b>' } : { id: '9002', name: 'Bat' }; } } }));
   const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   const post = (path, body, cookie, origin = base) => fetch(base + path, {
@@ -233,5 +240,69 @@ test('login attempts are limited', async () => {
   try {
     for (let i = 0; i < 10; i++) await t.post('/admin/login', { secret: `nope${i}` });
     assert.equal((await t.post('/admin/login', { secret: 's3cret' })).headers.get('location'), '/admin/login?err=locked');
+  } finally { t.server.close(); }
+});
+
+
+test('Facebook login: a first login waits for the owner, who approves it', async () => {
+  const t = await start();
+  const sent = [];
+  try {
+    const login = await (await t.get('/admin/login')).text();
+    assert.ok(login.includes('href="/admin/login/facebook"') && login.includes('Facebook-ээр нэвтрэх'));
+    const go = await t.get('/admin/login/facebook');
+    const to = new URL(go.headers.get('location'));
+    assert.equal(to.host, 'www.facebook.com');
+    assert.equal(to.searchParams.get('scope'), 'public_profile');
+    assert.equal(to.searchParams.get('redirect_uri'), 'https://dash.example/admin/login/facebook/callback');
+    const state = to.searchParams.get('state');
+    const stateCookie = go.headers.get('set-cookie').split(';')[0];
+    assert.match(stateCookie, /^admin_fbstate=[0-9a-f]{32}$/);
+
+    // wrong or missing state: refused, Facebook is never asked
+    assert.equal((await t.get(`/admin/login/facebook/callback?code=c1&state=${state}`)).headers.get('location'), '/admin/login?fb=error');
+    assert.equal((await t.get('/admin/login/facebook/callback?code=c1&state=x', 'admin_fbstate=y')).headers.get('location'), '/admin/login?fb=error');
+    assert.ok(!t.calls.some((c) => c[0] === 'fb_exchange'));
+    assert.equal((await t.get(`/admin/login/facebook/callback?error=access_denied&state=${state}`, stateCookie)).headers.get('location'), '/admin/login?fb=cancel');
+
+    // first login -> a pending request, no session
+    const first = await t.get(`/admin/login/facebook/callback?code=c1&state=${state}`, stateCookie);
+    assert.equal(first.headers.get('location'), '/admin/login?fb=pending');
+    assert.ok(!String(first.headers.get('set-cookie')).includes('admin_session=1'));
+    assert.deepEqual(t.calls.find((c) => c[0] === 'fb_exchange'), ['fb_exchange', 'c1', 'https://dash.example/admin/login/facebook/callback']);
+    const req = t.store.users.find((u) => u.fb_id === '9001');
+    assert.ok(req.pending && !req.active);
+    assert.ok(t.store.audits.some((a) => a.action === 'fb_request'));
+    // asking again does not add a second request
+    await t.get(`/admin/login/facebook/callback?code=c1&state=${state}`, stateCookie);
+    assert.equal(t.store.users.filter((u) => u.fb_id === '9001').length, 1);
+
+    // the owner sees the request (escaped) and approves it as staff
+    const owner = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
+    const staffPage = await (await t.get('/admin/users', owner)).text();
+    assert.ok(staffPage.includes('Нэвтрэх хүсэлт') && staffPage.includes('Дөлгөөн &lt;b&gt;') && !staffPage.includes('Дөлгөөн <b>'));
+    assert.match((await t.post(`/admin/users/${req.id}/decide`, { decision: 'approve', role: 'staff' }, owner)).headers.get('location'), /ok=/);
+    assert.ok(req.active && !req.pending && req.role === 'staff');
+    assert.match((await t.post(`/admin/users/${req.id}/decide`, { decision: 'approve' }, owner)).headers.get('location'), /err=/, 'decided only once');
+
+    // now Facebook login works: a page that moves on to /admin, with a session cookie
+    const ok = await t.get(`/admin/login/facebook/callback?code=c1&state=${state}`, stateCookie);
+    assert.equal(ok.status, 200);
+    assert.ok((await ok.text()).includes('url=/admin'));
+    const session = ok.headers.getSetCookie().find((c) => c.startsWith('admin_session='));
+    assert.ok(session && session.includes('SameSite=Strict'));
+    const home = await (await t.get('/admin', session.split(';')[0])).text();
+    assert.ok(home.includes('Дөлгөөн &lt;b&gt;'));
+    assert.equal((await t.get('/admin/users', session.split(';')[0])).status, 403, 'staff, not owner');
+
+    // a rejected person stays out; a failed exchange is an error
+    await t.get(`/admin/login/facebook/callback?code=c2&state=${state}`, stateCookie);
+    const bat = t.store.users.find((u) => u.fb_id === '9002');
+    await t.post(`/admin/users/${bat.id}/decide`, { decision: 'reject' }, owner);
+    assert.equal((await t.get(`/admin/login/facebook/callback?code=c2&state=${state}`, stateCookie)).headers.get('location'), '/admin/login?fb=off');
+    assert.equal((await t.get(`/admin/login/facebook/callback?code=bad&state=${state}`, stateCookie)).headers.get('location'), '/admin/login?fb=error');
+    // a Facebook account has no password: password login with its username fails
+    assert.equal((await t.post('/admin/login', { username: 'fb_9001', secret: '' })).headers.get('location'), '/admin/login?err=1');
+    void sent;
   } finally { t.server.close(); }
 });

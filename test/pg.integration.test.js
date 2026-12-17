@@ -95,6 +95,16 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
     assert.equal((await store.getUserForLogin('SUKHBAT')).password_hash, 'scrypt:a:b');
     assert.equal(await store.updateUser(u.id, { active: false }), true);
     assert.equal((await store.getUser(u.id)).active, false);
+    const fr = await store.requestFbUser({ fbId: '9001', name: 'Дөлгөөн' });
+    assert.ok(fr.id > 0);
+    assert.equal(await store.requestFbUser({ fbId: '9001', name: 'Дөлгөөн' }), undefined, 'one request per Facebook account');
+    const pend = await store.getUserByFb('9001');
+    assert.ok(pend.pending && !pend.active);
+    assert.equal(await store.decideUser(fr.id, { approve: true, role: 'owner' }), true);
+    assert.equal(await store.decideUser(fr.id, { approve: false }), false, 'only pending requests');
+    const appr = await store.getUserByFb('9001');
+    assert.ok(appr.active && !appr.pending && appr.role === 'owner');
+    assert.equal((await store.getUserForLogin('fb_9001')).password_hash, null);
     await store.audit({ userId: u.id, userName: 'Сүхбат', action: 'reply', target: 'chat 1', detail: 'hi' });
     assert.equal((await store.listAudit({ userName: 'Сүхбат' }))[0].action, 'reply');
     const usage = await store.usageByModel(new Date(Date.now() - 3600_000));
