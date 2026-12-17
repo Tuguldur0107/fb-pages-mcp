@@ -15,6 +15,17 @@ export function extractEvents(body) {
   if (body?.object !== 'page') return out;
   for (const entry of body.entry || []) {
     const pageId = String(entry.id);
+    // Page feed: a new comment on a post or reel (boosted or not). The Page's own comments are skipped.
+    for (const ch of entry.changes || []) {
+      const v = ch.value || {};
+      if (ch.field !== 'feed' || v.item !== 'comment' || v.verb !== 'add' || !v.comment_id) continue;
+      if (String(v.from?.id || '') === pageId) continue;
+      out.push({
+        type: 'comment', page_id: pageId, mid: `comment:${v.comment_id}`, comment_id: String(v.comment_id),
+        post_id: v.post_id ? String(v.post_id) : null, parent_id: v.parent_id ? String(v.parent_id) : null,
+        from_id: v.from?.id ? String(v.from.id) : null, text: String(v.message || '').trim(), ts: v.created_time || null,
+      });
+    }
     for (const ev of entry.messaging || []) {
       const msg = ev.message;
       if (msg?.is_echo) {
@@ -24,17 +35,20 @@ export function extractEvents(body) {
       if (String(ev.sender?.id) === pageId) continue;
       let text = '';
       let mid = null;
+      let payload = null;
       if (msg) {
         mid = msg.mid;
         text = (msg.text || '').trim();
+        payload = msg.quick_reply?.payload || null;
         if (!text && msg.sticker_id) continue; // likes / stickers need no reply
         if (!text && msg.attachments?.length) text = `[Хэрэглэгч ${msg.attachments.map((a) => a.type).join(', ')} илгээсэн]`;
       } else if (ev.postback) {
         mid = ev.postback.mid || `pb:${ev.sender?.id}:${ev.timestamp}`;
         text = ev.postback.title || ev.postback.payload || '';
+        payload = ev.postback.payload || null;
       }
       if (!mid || !text) continue;
-      out.push({ type: 'message', page_id: pageId, psid: String(ev.sender.id), mid, text, ts: ev.timestamp || null });
+      out.push({ type: 'message', page_id: pageId, psid: String(ev.sender.id), mid, text, ts: ev.timestamp || null, ...(payload ? { payload: String(payload) } : {}) });
     }
   }
   return out;

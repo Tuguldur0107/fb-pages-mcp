@@ -1,6 +1,6 @@
 // In-memory store with the same shape as src/bot/store.js, plus fakes for the outside world.
 export function memoryStore() {
-  const s = { convs: [], msgs: [], leads: [], assets: new Map(), jobs: [], events: [] };
+  const s = { convs: [], msgs: [], leads: [], assets: new Map(), jobs: [], events: [], settings: new Map(), comments: [] };
   return {
     s,
     async enqueue(pageId, p) { if (s.jobs.some((j) => j.mid === p.mid)) return false; s.jobs.push({ pageId, ...p }); return true; },
@@ -31,6 +31,10 @@ export function memoryStore() {
       return [...by.values()];
     },
     async addEvent(convId, kind, { question = null, detail = null } = {}) { s.events.push({ id: s.events.length + 1, conversation_id: convId, kind, question, detail, created_at: new Date() }); },
+    async getSetting(k) { return s.settings.get(k) ?? null; },
+    async setSetting(k, v) { s.settings.set(k, v); },
+    async commentReplied({ commentId, pageId, postId, fromId }) { return s.comments.some((c) => c.commentId === commentId || (c.pageId === pageId && c.postId === postId && c.fromId === fromId)); },
+    async saveCommentReply(c) { s.comments.push(c); return true; },
     async hasEventSince(kind, since) { return s.events.some((e) => e.kind === kind && e.created_at > since); },
     async assetGet(k) { return s.assets.get(k) || null; },
     async assetSet(k, v) { s.assets.set(k, v); },
@@ -44,6 +48,7 @@ export function fakeMessenger() {
     async typing() {},
     async sendText(pageId, psid, text) { sent.push({ type: 'text', psid, text }); },
     async sendImageFile(pageId, psid, file) { sent.push({ type: 'image', psid, file }); },
+    async privateReply(pageId, commentId, text, button) { sent.push({ type: 'private', commentId, text, button }); return { recipient_id: `PS-${commentId}` }; },
   };
 }
 

@@ -1,8 +1,10 @@
 // Processes one queued Messenger event (a bot_reply job payload).
 import path from 'node:path';
 import { costUsd } from './pricing.js';
+import { defaultAutoReply, commentMatches, getIceAnswers } from './settings.js';
 
 export const PRICE_OFFER_MARKER = '[Үнийн саналын 11 зураг илгээсэн]';
+export const COMMENT_OFFER_MARKER = '[Коммент: үнийн санал санал болгосон]';
 export const HANDOFF_TEXT = 'Таны асуултыг манай менежерт дамжууллаа. Менежер удахгүй холбогдоно.';
 const HOUR = 3600_000;
 
@@ -17,8 +19,58 @@ export async function costSince(store, since) {
   return (await store.usageByModel(since)).reduce((sum, u) => sum + (costUsd(u.model, u.input_tokens, u.output_tokens) || 0), 0);
 }
 
-export function priceOfferFiles(assetsDir) {
-  return Array.from({ length: 11 }, (_, i) => path.join(assetsDir, 'bizpro', `chipmo-une-sanal-${String(i + 1).padStart(2, '0')}.png`));
+export function priceOfferFiles(assetsDir, which = null) {
+  const nums = Array.isArray(which) ? which : Array.from({ length: 11 }, (_, i) => i + 1);
+  return nums.map((n) => path.join(assetsDir, 'bizpro', `chipmo-une-sanal-${String(n).padStart(2, '0')}.png`));
+}
+
+async function sendOffer(deps, ev, conv, files, who) {
+  let sent = 0;
+  try {
+    for (const f of files) { await deps.messenger.sendImageFile(ev.page_id, ev.psid, f); sent++; }
+  } catch (e) {
+    console.error('[bot] price offer images failed after', sent, e.message);
+    await deps.notify.send(`⚠️ Үнийн саналын зураг илгээж чадсангүй (${who}), ${sent}/${files.length} явсан: ${e.message}`);
+  }
+  if (sent) await deps.store.addMessage(conv.id, 'system', PRICE_OFFER_MARKER);
+  return sent;
+}
+
+async function autoReplySettings(deps) {
+  if (deps.settings) return deps.settings.autoReply();
+  return { ...defaultAutoReply({}), firstMessage: !!deps.autoPriceOffer };
+}
+
+/**
+ * A new comment on a Page post or reel: one private Messenger reply with a button.
+ * When the person answers, handleEvent sends the price images (see COMMENT_OFFER_MARKER).
+ */
+export async function handleComment(ev, deps) {
+  const { store } = deps;
+  const brand = deps.brandForPage(ev.page_id);
+  if (!brand) return { skipped: 'unknown page' };
+  if (!brand.priceOffer) return { skipped: 'brand has no price offer' };
+  const cfg = await autoReplySettings(deps);
+  if (!cfg.comments) return { skipped: 'comment replies off' };
+  if (!commentMatches(ev.text, cfg.keywords)) return { skipped: 'no keyword' };
+  const key = { commentId: ev.comment_id, pageId: ev.page_id, postId: ev.post_id, fromId: ev.from_id };
+  if (await store.commentReplied(key)) return { skipped: 'already replied' };
+  let sent;
+  try {
+    sent = await deps.messenger.privateReply(ev.page_id, ev.comment_id, cfg.commentText, cfg.commentButton);
+  } catch (e) {
+    console.error('[bot] private reply failed for comment', ev.comment_id, e.message);
+    return { skipped: 'private reply failed', error: e.message };
+  }
+  const psid = sent?.recipient_id ? String(sent.recipient_id) : null;
+  await store.saveCommentReply({ ...key, psid });
+  if (psid) {
+    const conv = await store.conversation(ev.page_id, psid, brand.key);
+    await store.addMessage(conv.id, 'system', `[Пост/reel-д коммент бичсэн: ${String(ev.text || '').slice(0, 300)}]`);
+    await store.addMessage(conv.id, 'assistant', cfg.commentText);
+    await store.addMessage(conv.id, 'system', COMMENT_OFFER_MARKER);
+  }
+  return { privateReply: true, psid };
 }
 
 // Turns stored rows into model history; staff replies are shown to the model as assistant turns.
@@ -35,6 +87,7 @@ export function toHistory(rows) {
 export async function handleEvent(ev, deps) {
   const { store, notify } = deps;
   const now = deps.now ? deps.now() : new Date();
+  if (ev.type === 'comment') return handleComment(ev, deps);
   const brand = deps.brandForPage(ev.page_id);
   if (!brand) return { skipped: 'unknown page' };
   const conv = await store.conversation(ev.page_id, ev.psid, brand.key);
@@ -79,14 +132,32 @@ export async function handleEvent(ev, deps) {
   }
 
   await deps.messenger.typing(ev.page_id, ev.psid);
-  const weekAgo = new Date(now.getTime() - 7 * 24 * HOUR);
-  // First message of a new chat on a price-offer brand: the 11 images go out automatically after the reply.
-  const autoOffer = !!(deps.autoPriceOffer && brand.priceOffer
-    && (await store.countUserMessagesSince(conv.id, new Date(0))) === 1
+  const cfg = await autoReplySettings(deps);
+  const weekAgo = new Date(now.getTime() - cfg.frequencyDays * 24 * HOUR);
+  const offerFiles = priceOfferFiles(deps.assetsDir, cfg.images);
+  // A new chat's first message, or an answer to our private reply to a comment: the price images go out
+  // automatically after the reply, at most once per person in frequencyDays.
+  const firstContact = (await store.countUserMessagesSince(conv.id, new Date(0))) === 1
+    || (await store.hasMessageSince(conv.id, 'system', COMMENT_OFFER_MARKER, weekAgo));
+  const autoOffer = !!(cfg.firstMessage && brand.priceOffer && offerFiles.length && firstContact
     && !(await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, weekAgo)));
+  // A tap on a suggested question with a saved fixed answer: send it as written, no AI call.
+  const ice = /^ICE_([1-4])$/.exec(ev.payload || '');
+  const fixed = ice && store.getSetting ? (await getIceAnswers(store, ev.page_id))[Number(ice[1]) - 1] : null;
+  if (fixed?.text) {
+    await deps.messenger.sendText(ev.page_id, ev.psid, fixed.text);
+    await store.addMessage(conv.id, 'assistant', fixed.text);
+    const result = { replied: true, fixedAnswer: Number(ice[1]) };
+    if ((fixed.images || autoOffer) && brand.priceOffer && offerFiles.length
+      && !(await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, weekAgo))) {
+      result.imagesSent = await sendOffer(deps, ev, conv, offerFiles, `${brand.name} · PSID ${ev.psid}`);
+    }
+    return result;
+  }
+
   const history = toHistory(await store.recentMessages(conv.id, deps.historyTurns));
   let system = deps.systemPromptFor(brand.key);
-  if (autoOffer) system += `\n\nЭнэ бол харилцагчийн анхны мессеж. Таны хариултын дараа үнийн саналын 11 зураг автоматаар илгээгдэнэ: хариултдаа үүнийг нэг өгүүлбэрээр дурд, send_price_offer дуудах шаардлагагүй.`;
+  if (autoOffer) system += `\n\nЭнэ бол харилцагчийн анхны мессеж. Таны хариултын дараа үнийн саналын ${offerFiles.length} зураг автоматаар илгээгдэнэ: хариултдаа үүнийг нэг өгүүлбэрээр дурд, send_price_offer дуудах шаардлагагүй.`;
   const out = await deps.llm.respond({ system, brand, history });
 
   const names = new Set(out.actions.map((a) => a.name));
@@ -108,15 +179,7 @@ export async function handleEvent(ev, deps) {
 
   if ((autoOffer || names.has('send_price_offer')) && brand.priceOffer) {
     if (!(await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, weekAgo))) {
-      let sent = 0;
-      try {
-        for (const f of priceOfferFiles(deps.assetsDir)) { await deps.messenger.sendImageFile(ev.page_id, ev.psid, f); sent++; }
-      } catch (e) {
-        console.error('[bot] price offer images failed after', sent, e.message);
-        await notify.send(`⚠️ Үнийн саналын зураг илгээж чадсангүй (${who}), ${sent}/11 явсан: ${e.message}`);
-      }
-      if (sent) await store.addMessage(conv.id, 'system', PRICE_OFFER_MARKER);
-      result.imagesSent = sent;
+      result.imagesSent = await sendOffer(deps, ev, conv, offerFiles, who);
     }
   }
 

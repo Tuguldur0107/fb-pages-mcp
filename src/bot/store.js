@@ -154,6 +154,26 @@ export function createPgStore(pool) {
     async resolveEvent(id) {
       return (await pool.query(`UPDATE bot_events SET resolved_at=now() WHERE id=$1 AND resolved_at IS NULL`, [id])).rowCount === 1;
     },
+    async getSetting(key) {
+      return (await one(`SELECT value FROM bot_settings WHERE key=$1`, [key]))?.value ?? null;
+    },
+    async setSetting(key, value) {
+      await pool.query(`INSERT INTO bot_settings (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [key, JSON.stringify(value)]);
+    },
+    /** True if this comment, or another comment by the same person on the same post, already got a reply. */
+    async commentReplied({ commentId, pageId, postId, fromId }) {
+      return !!(await one(
+        `SELECT 1 AS x FROM bot_comment_replies WHERE comment_id=$1 OR (page_id=$2 AND post_id=$3 AND from_id=$4) LIMIT 1`,
+        [commentId, pageId, postId || '', fromId || ''],
+      ));
+    },
+    async saveCommentReply({ commentId, pageId, postId, fromId, psid }) {
+      const r = await pool.query(
+        `INSERT INTO bot_comment_replies (comment_id, page_id, post_id, from_id, psid) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
+        [commentId, pageId, postId || null, fromId || null, psid || null],
+      );
+      return r.rowCount === 1;
+    },
     async listLeads({ brand, limit }) {
       const { rows } = await pool.query(
         `SELECT id::int AS id, page_id, psid, brand, name, phone, company, need, created_at FROM bot_leads

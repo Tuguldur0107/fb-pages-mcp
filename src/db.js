@@ -75,6 +75,21 @@ export async function migrate() {
       created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS bot_events_kind_idx ON bot_events (kind, created_at);
+    CREATE TABLE IF NOT EXISTS bot_settings (
+      key         TEXT PRIMARY KEY,
+      value       JSONB NOT NULL,
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    -- One private Messenger reply per comment, and per person per post.
+    CREATE TABLE IF NOT EXISTS bot_comment_replies (
+      comment_id  TEXT PRIMARY KEY,
+      page_id     TEXT NOT NULL,
+      post_id     TEXT,
+      from_id     TEXT,
+      psid        TEXT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS bot_comment_replies_person_idx ON bot_comment_replies (page_id, post_id, from_id);
     CREATE TABLE IF NOT EXISTS bot_assets (
       key            TEXT PRIMARY KEY,             -- page_id:file:sha1 -> reusable Messenger attachment_id
       attachment_id  TEXT NOT NULL,

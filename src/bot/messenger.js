@@ -122,8 +122,24 @@ export function createMessenger({ graphVersion, getPageToken, store, fetchImpl =
         message: { attachment: { type: 'image', payload: { attachment_id: att } } },
       });
     },
-    async subscribePage(pageId) {
-      return call(pageId, `${pageId}/subscribed_apps`, { subscribed_fields: 'messages,messaging_postbacks,message_echoes' });
+    /**
+     * One private Messenger reply to a comment on a Page post or reel (allowed once per comment, within 7 days).
+     * A quick-reply button lets the person answer, which opens the normal 24-hour messaging window.
+     * Returns { recipient_id (the person's PSID), message_id }.
+     */
+    async privateReply(pageId, commentId, text, button) {
+      const message = { text: String(text).slice(0, 2000) };
+      if (button) message.quick_replies = [{ content_type: 'text', title: String(button).slice(0, 20), payload: 'PRICE_OFFER' }];
+      try {
+        return await call(pageId, `${pageId}/messages`, { recipient: { comment_id: String(commentId) }, message });
+      } catch (e) {
+        if (!button) throw e;
+        return call(pageId, `${pageId}/messages`, { recipient: { comment_id: String(commentId) }, message: { text: message.text } });
+      }
+    },
+    /** feed: also receive comments on posts and reels (needs the "feed" field in the app's Page webhook). */
+    async subscribePage(pageId, { feed = false } = {}) {
+      return call(pageId, `${pageId}/subscribed_apps`, { subscribed_fields: `messages,messaging_postbacks,message_echoes${feed ? ',feed' : ''}` });
     },
   };
 }

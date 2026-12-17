@@ -14,6 +14,7 @@ import { brandForPage } from './brands.js';
 import { checkPages } from './pagecheck.js';
 import { systemPromptFor } from './prompt.js';
 import { createBotActions } from './actions.js';
+import { createSettings } from './settings.js';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
 export const ASSETS_DIR = path.join(ROOT, 'assets');
@@ -21,6 +22,7 @@ export const ASSETS_DIR = path.join(ROOT, 'assets');
 export const botStore = createPgStore(pool);
 export const botNotify = createNotifier({ token: config.bot.telegramToken, chatId: config.bot.telegramChatId });
 export const botMessenger = createMessenger({ graphVersion: config.graphVersion, getPageToken, store: botStore });
+export const botSettings = createSettings({ store: botStore });
 export const botActions = createBotActions({ store: botStore, messenger: botMessenger, pauseHours: config.bot.pauseHours });
 
 export function botEnabled() {
@@ -37,7 +39,7 @@ export function mountBot(app) {
   }
   const llm = createLlm({ apiKey: config.bot.anthropicKey, model: config.bot.model, hardModel: config.bot.hardModel });
   const deps = {
-    store: botStore, llm, messenger: botMessenger, notify: botNotify, brandForPage, systemPromptFor,
+    store: botStore, llm, messenger: botMessenger, notify: botNotify, brandForPage, systemPromptFor, settings: botSettings,
     appId: config.fbAppId, assetsDir: ASSETS_DIR, pauseHours: config.bot.pauseHours, autoPriceOffer: config.bot.autoPriceOffer,
     maxUserMsgsPerDay: config.bot.maxUserMsgsPerDay, maxAiCallsPerDay: config.bot.maxAiCallsPerDay, dailyCostUsd: config.bot.dailyCostUsd, tzOffsetMinutes: config.bot.tzOffsetMinutes, historyTurns: 20,
   };
