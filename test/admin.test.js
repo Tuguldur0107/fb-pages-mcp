@@ -14,6 +14,9 @@ function fakes() {
     async stats() { return { user_messages: 1, bot_messages: 1, staff_messages: 0, ai_calls: 1, input_tokens: 10, output_tokens: 5, leads: 1, active_conversations: 1, human_conversations: 0 }; },
     async usageByModel() { return [{ model: 'claude-haiku-5-5', calls: 3, input_tokens: 1000000, output_tokens: 200000 }, { model: 'claude-sonnet-5-5', calls: 1, input_tokens: 10000, output_tokens: 1000 }]; },
     async daily() { return [{ day: '2026-12-17', user_messages: 1, bot_messages: 1, ai_calls: 1 }]; },
+    async dailyUsage() { return [{ day: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10), model: 'claude-haiku-5-5', input_tokens: 1000, output_tokens: 500 }]; },
+    async listEvents({ resolved }) { return resolved ? [] : [{ id: 7, conversation_id: 1, kind: 'unknown', question: 'Ажлын цаг <x>?', detail: 'алга', created_at: now, page_name: 'Chipmo' }]; },
+    async resolveEvent(id) { calls.push(['resolve', id]); return true; },
     async listConversations() { return [{ ...conv, page_name: 'Chipmo', last_message: 'hi <b>' }]; },
     async getConversation(id) { return id === 1 ? conv : null; },
     async recentMessages() { return msgs; },
@@ -112,5 +115,25 @@ test('admin origin check: Origin null on login, the proxied public host, and a b
     assert.equal(proxied.status, 303, 'the public host from the proxy is accepted');
     assert.equal((await raw('/admin/c/1/resume', { origin: 'https://evil.example', 'x-forwarded-host': 'public.example', cookie: sess })).status, 403);
     assert.equal((await t.get('/admin/login')).headers.get('referrer-policy'), 'same-origin');
+  } finally { t.server.close(); }
+});
+
+test('admin questions page, overview charts and the new layout', async () => {
+  const t = await start();
+  try {
+    const sess = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
+    const q = await (await t.get('/admin/questions', sess)).text();
+    assert.ok(q.includes('Ажлын цаг &lt;x&gt;?'), 'question text is escaped');
+    assert.ok(q.includes('/admin/questions/7/resolve'));
+    const r = await t.post('/admin/questions/7/resolve', {}, sess);
+    assert.match(r.headers.get('location'), /^\/admin\/questions\?ok=/);
+    assert.deepEqual(t.calls.at(-1), ['resolve', 7]);
+    assert.equal((await t.post('/admin/questions/abc/resolve', {}, sess)).status, 400);
+    const home = await (await t.get('/admin', sess)).text();
+    assert.ok(home.includes('<svg viewBox'), 'charts are drawn');
+    assert.ok(home.includes('class="side"') && home.includes('class="tabs-m"'), 'sidebar and phone tabs');
+    const inbox = await (await t.get('/admin/c/1', sess)).text();
+    assert.ok(inbox.includes('inbox has-conv') && inbox.includes('hi &lt;b&gt;'));
+    assert.equal((await t.get('/admin/c/99', sess)).status, 404);
   } finally { t.server.close(); }
 });

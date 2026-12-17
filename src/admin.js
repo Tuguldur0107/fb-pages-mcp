@@ -1,61 +1,42 @@
-// /admin: a small server-rendered dashboard to watch and steer the Messenger bot.
+// /admin: server-rendered dashboard to watch and steer the Messenger bot.
 // Login with MCP_SECRET; the session is an HMAC-signed, HttpOnly cookie (12 hours).
 // POST forms are protected by SameSite=Strict cookies plus an Origin/Referer check.
+// Look and feel lives in src/admin/ui.js; every value from the database goes through esc().
 import crypto from 'node:crypto';
 import express from 'express';
 import { costUsd } from './bot/pricing.js';
+import { esc, fmtTime, ago, icon, layout, bare, flash, empty, kpi, avatar, barChart, legend } from './admin/ui.js';
+
+export { barChart } from './admin/ui.js';
 
 const SESSION_HOURS = 12;
 const COOKIE = 'admin_session';
-
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmtTime = (t, tzMin = 480) => {
-  if (!t) return '';
-  const d = new Date(new Date(t).getTime() + tzMin * 60_000);
-  return d.toISOString().slice(0, 16).replace('T', ' ');
-};
 const ROLE = { user: 'Харилцагч', assistant: 'Бот', staff: 'Ажилтан', system: 'Систем' };
+const KIND = { unknown: ['Мэдлэгт алга', 'bot'], handoff: ['Ажилтанд шилжсэн', 'human'], cap: ['AI хязгаар', 'bad'] };
+const DAY = 86_400_000;
 
-function layout(title, body, { nav = true } = {}) {
-  return `<!doctype html><html lang="mn"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · Бот удирдлага</title>
-<style>
-:root{--b:#dadde1;--m:#65676b;--a:#1877f2;--bg:#f0f2f5}
-*{box-sizing:border-box}body{font:15px/1.45 system-ui,sans-serif;margin:0;background:var(--bg);color:#1c1e21}
-header{background:#fff;border-bottom:1px solid var(--b);padding:10px 16px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
-header b{margin-right:8px}header a{color:#1c1e21;text-decoration:none}header a:hover{color:var(--a)}
-main{max-width:1100px;margin:0 auto;padding:16px}
-.card{background:#fff;border:1px solid var(--b);border-radius:8px;padding:14px;margin-bottom:14px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
-.stat{background:#fff;border:1px solid var(--b);border-radius:8px;padding:10px}.stat b{display:block;font-size:22px}
-table{width:100%;border-collapse:collapse}td,th{padding:6px 8px;border-bottom:1px solid var(--b);text-align:left;vertical-align:top}
-th{font-size:13px;color:var(--m);font-weight:600}.muted{color:var(--m);font-size:13px}
-.pill{display:inline-block;border-radius:10px;padding:1px 8px;font-size:12px}.bot{background:#e7f3ff;color:#0a58ca}.human{background:#fff4e5;color:#9a5b00}
-.msg{padding:8px 10px;border-radius:8px;margin:6px 0;max-width:80%;white-space:pre-wrap}
-.user{background:#f0f2f5}.assistant{background:#e7f3ff;margin-left:auto}.staff{background:#e9f7ef;margin-left:auto}.system{background:#fff4e5}
-button,.btn{background:var(--a);color:#fff;border:0;border-radius:6px;padding:7px 12px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}
-button.sec{background:#e4e6eb;color:#1c1e21}button.danger{background:#d93025}
-textarea,input,select{font:inherit;padding:6px;border:1px solid var(--b);border-radius:6px;width:100%}
-form.inline{display:inline}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.flash{padding:8px 12px;border-radius:6px;margin-bottom:12px}.ok{background:#e9f7ef}.err{background:#fdecea}
-</style>
-${nav ? `<header><b>Бот удирдлага</b><a href="/admin">Тойм</a><a href="/admin/conversations">Чатууд</a><a href="/admin/leads">Лидүүд</a><a href="/admin/pages">Пэйжүүд</a>
-<form class="inline" method="post" action="/admin/logout" style="margin-left:auto"><button class="sec">Гарах</button></form></header>` : ''}
-<main>${body}</main></html>`;
+const sumCost = (rows) => rows.reduce((a, u) => a + (costUsd(u.model, u.input_tokens, u.output_tokens) || 0), 0);
+const money = (v, d = 2) => `$${Number(v || 0).toFixed(d)}`;
+
+// The last n local days (YYYY-MM-DD), oldest first.
+function lastDays(n, tzMin) {
+  const out = [];
+  for (let i = n - 1; i >= 0; i--) out.push(new Date(Date.now() + tzMin * 60_000 - i * DAY).toISOString().slice(0, 10));
+  return out;
 }
 
-const flash = (q) => (q.ok ? `<div class="flash ok">${esc(q.ok)}</div>` : '') + (q.err ? `<div class="flash err">${esc(q.err)}</div>` : '');
-const statusPill = (c) => (c.status === 'human'
-  ? `<span class="pill human">Ажилтан${c.paused_until ? ` ${esc(fmtTime(c.paused_until))} хүртэл` : ''}</span>`
-  : '<span class="pill bot">Бот</span>');
-
 /**
- * deps: { secret, sessionKey, store, messenger, actions, listPages, appId, tzOffsetMinutes, iceBreakerMax }
+ * deps: { secret, sessionKey, store, messenger, actions, listPages, appId, tzOffsetMinutes, dailyCostUsd }
  */
 export function createAdminRouter(deps) {
-  const { secret, sessionKey, store, messenger, actions, listPages, appId = '', tzOffsetMinutes = 480 } = deps;
+  const { secret, sessionKey, store, messenger, actions, listPages, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0 } = deps;
   const r = express.Router();
   const t = (x) => fmtTime(x, tzOffsetMinutes);
+  const rel = (x) => ago(x, tzOffsetMinutes);
+  const dayStart = (offsetDays = 0) => {
+    const d = new Date(Date.now() + tzOffsetMinutes * 60_000); d.setUTCHours(0, 0, 0, 0);
+    return new Date(d.getTime() - tzOffsetMinutes * 60_000 - offsetDays * DAY);
+  };
 
   const sign = (payload) => crypto.createHmac('sha256', sessionKey).update(`admin:${payload}`).digest('base64url');
   const makeSession = () => { const exp = String(Date.now() + SESSION_HOURS * 3600_000); return `${exp}.${sign(exp)}`; };
@@ -87,9 +68,12 @@ export function createAdminRouter(deps) {
     return hosts.has(host) ? next() : res.status(403).send('Forbidden');
   });
 
-  r.get('/admin/login', (req, res) => res.send(layout('Нэвтрэх', `<div class="card" style="max-width:380px;margin:60px auto">
-    <h2>Бот удирдлага</h2>${req.query.err ? '<div class="flash err">Нууц үг буруу байна.</div>' : ''}
-    <form method="post" action="/admin/login"><p><input type="password" name="secret" placeholder="MCP_SECRET" autocomplete="current-password" required></p><button>Нэвтрэх</button></form></div>`, { nav: false })));
+  r.get('/admin/login', (req, res) => res.send(bare('Нэвтрэх', `<div class="login"><div class="card">
+    <div class="brand" style="padding:0 0 18px"><div class="logo">C</div><div><b>Chipmo</b><span>Messenger ботын удирдлага</span></div></div>
+    ${req.query.err ? '<div class="flash err">Нууц үг буруу байна.</div>' : ''}
+    <form method="post" action="/admin/login" class="stack"><label class="muted" for="s">Нууц үг (MCP_SECRET)</label>
+    <input id="s" type="password" name="secret" autocomplete="current-password" required autofocus>
+    <button style="width:100%;justify-content:center">Нэвтрэх</button></form></div></div>`)));
 
   r.post('/admin/login', (req, res) => {
     const ok = secret && crypto.timingSafeEqual(
@@ -106,30 +90,75 @@ export function createAdminRouter(deps) {
   r.post('/admin/logout', (req, res) => { setCookie(res, '', 0); res.redirect(303, '/admin/login'); });
 
   const wrap = (fn) => async (req, res) => {
-    try { await fn(req, res); } catch (e) { console.error('[admin]', e.message); res.status(500).send(layout('Алдаа', `<div class="flash err">${esc(e.message)}</div>`)); }
+    try { await fn(req, res); } catch (e) {
+      console.error('[admin]', e.message);
+      res.status(500).send(layout('Алдаа', `<div class="flash err">${esc(e.message)}</div>`));
+    }
   };
   const back = (res, url, kind, msg) => res.redirect(303, `${url}${url.includes('?') ? '&' : '?'}${kind}=${encodeURIComponent(msg)}`);
 
+  // Sidebar counters: chats waiting for staff and open questions.
+  const badges = async () => {
+    const [today, open] = await Promise.all([store.stats(dayStart()), store.listEvents({ kinds: ['unknown', 'handoff'], resolved: false, limit: 100 })]);
+    return { chats: today.human_conversations || '', questions: open.length ? (open.length >= 100 ? '99+' : open.length) : '' };
+  };
+  const page = async (res, title, body, opts = {}) => res.send(layout(title, body, { ...opts, badges: await badges() }));
+
+  const statusPill = (c) => (c.status === 'human'
+    ? `<span class="pill human">Ажилтан${c.paused_until ? ` · ${esc(t(c.paused_until).slice(11))} хүртэл` : ''}</span>`
+    : '<span class="pill bot">Бот</span>');
+  const custName = (c) => `Харилцагч #${c.id}`;
+  const shortPill = (c) => (c.status === 'human' ? '<span class="pill human">Ажилтан</span>' : '<span class="pill bot">Бот</span>');
+
   // ---------- Overview ----------
   r.get('/admin', wrap(async (req, res) => {
-    const startOfDay = new Date(Date.now() + tzOffsetMinutes * 60_000); startOfDay.setUTCHours(0, 0, 0, 0);
-    const since = new Date(startOfDay.getTime() - tzOffsetMinutes * 60_000);
-    const monthAgo = new Date(Date.now() - 30 * 24 * 3600_000);
-    const [today, daily, recent, usageToday, usage30] = await Promise.all([
-      store.stats(since), store.daily(7, tzOffsetMinutes), store.listConversations({ limit: 8 }),
-      store.usageByModel(since), store.usageByModel(monthAgo),
+    const today0 = dayStart(); const yest0 = dayStart(1); const sameTimeYesterday = new Date(Date.now() - DAY);
+    const [today, yest, daily, dailyUse, recent, useToday, useYest, use30, openQ] = await Promise.all([
+      store.stats(today0), store.stats(yest0, sameTimeYesterday), store.daily(14, tzOffsetMinutes), store.dailyUsage(14, tzOffsetMinutes),
+      store.listConversations({ limit: 6 }), store.usageByModel(today0), store.usageByModel(yest0, sameTimeYesterday),
+      store.usageByModel(new Date(Date.now() - 30 * DAY)), store.listEvents({ kinds: ['unknown', 'handoff'], resolved: false, limit: 5 }),
     ]);
-    const s = (label, v) => `<div class="stat"><span class="muted">${label}</span><b>${esc(v)}</b></div>`;
-    res.send(layout('Тойм', `${flash(req.query)}
-      <h2>Өнөөдөр</h2><div class="grid">
-      ${s('Харилцагчийн мессеж', today.user_messages)}${s('Ботын хариулт', today.bot_messages)}${s('Ажилтны хариулт', today.staff_messages)}
-      ${s('Идэвхтэй чат', today.active_conversations)}${s('Шинэ лид', today.leads)}${s('Ажилтанд шилжсэн чат', today.human_conversations)}
-      ${s('AI дуудлага', today.ai_calls)}${s('AI токен (орох / гарах)', `${today.input_tokens} / ${today.output_tokens}`)}</div>
-      <div class="card" style="margin-top:14px"><h3>AI токен, загвараар</h3>${usageTable('Өнөөдөр', usageToday)}${usageTable('Сүүлийн 30 хоног', usage30)}
-      <p class="muted">Зардал нь Anthropic-ийн жагсаалтын үнээр тооцсон ойролцоо дүн (USD). Үнэ өөрчлөгдвөл BOT_MODEL_PRICES-ээр засна.</p></div>
-      <div class="card"><h3>Сүүлийн 7 хоног</h3><table><tr><th>Өдөр</th><th>Харилцагч</th><th>Бот</th><th>AI дуудлага</th></tr>
-      ${daily.map((d) => `<tr><td>${esc(d.day)}</td><td>${d.user_messages}</td><td>${d.bot_messages}</td><td>${d.ai_calls}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Мессеж алга</td></tr>'}</table></div>
-      <div class="card"><h3>Сүүлийн чатууд</h3>${convTable(recent)}<p><a href="/admin/conversations">Бүгдийг харах</a></p></div>`));
+    const spent = sumCost(useToday);
+    const days = lastDays(14, tzOffsetMinutes);
+    const byDay = new Map(daily.map((d) => [d.day, d]));
+    const costByDay = new Map();
+    for (const u of dailyUse) costByDay.set(u.day, (costByDay.get(u.day) || 0) + (costUsd(u.model, u.input_tokens, u.output_tokens) || 0));
+    const capPct = dailyCostUsd > 0 ? Math.min(100, (spent / dailyCostUsd) * 100) : 0;
+    const hasData = days.some((d) => byDay.has(d));
+
+    const kpis = `<div class="kpis">
+      ${kpi('Харилцагчийн мессеж', today.user_messages, { now: today.user_messages, before: yest.user_messages })}
+      ${kpi('Ботын хариулт', today.bot_messages, { now: today.bot_messages, before: yest.bot_messages })}
+      ${kpi('Идэвхтэй чат', today.active_conversations, { href: '/admin/conversations', now: today.active_conversations, before: yest.active_conversations })}
+      ${kpi('Шинэ лид', today.leads, { href: '/admin/leads', now: today.leads, before: yest.leads })}
+      ${kpi('Ажилтан хүлээж буй чат', today.human_conversations, { href: '/admin/conversations?status=human' })}
+      ${kpi('AI зардал', money(spent, 4), { now: spent, before: sumCost(useYest), goodUp: false })}</div>`;
+
+    const cap = dailyCostUsd > 0 ? `<div class="card"><div class="row"><b class="grow">Өдрийн AI зардлын хязгаар</b><span class="muted">${money(spent)} / ${money(dailyCostUsd)}</span></div>
+      <div class="meter${capPct >= 80 ? ' warn' : ''}" style="margin-top:10px"><span style="width:${capPct.toFixed(1)}%"></span></div>
+      <p class="muted" style="margin:8px 0 0">Хязгаарт хүрвэл бот маргааш хүртэл AI ашиглахгүй, шинэ чатуудыг ажилтанд шилжүүлж Telegram-аар мэдэгдэнэ.</p></div>` : '';
+
+    const charts = `<div class="cols">
+      <div class="card chart"><h3>Мессеж <span class="muted">сүүлийн 14 хоног</span></h3>${legend(['Харилцагч', 'Бот'])}
+        ${hasData ? barChart(days.map((d) => ({ label: d.slice(5), title: d, values: [byDay.get(d)?.user_messages || 0, byDay.get(d)?.bot_messages || 0] })), ['Харилцагч', 'Бот']) : empty(icon.chat, 'Мессеж алга')}</div>
+      <div class="card chart"><h3>AI зардал, USD <span class="muted">сүүлийн 14 хоног</span></h3>${legend(['Зардал'])}
+        ${hasData ? barChart(days.map((d) => ({ label: d.slice(5), title: d, values: [costByDay.get(d) || 0] })), ['Зардал'], (v) => (v === 0 ? '$0' : v >= 1 ? money(v) : v >= 0.1 ? money(v, 2) : v >= 0.01 ? money(v, 3) : `$${v.toFixed(4)}`)) : empty(icon.home, 'Зардал алга')}</div></div>`;
+
+    const lists = `<div class="cols">
+      <div class="card"><h3 class="row"><span class="grow">Хариулж чадаагүй асуултууд</span><a class="muted" href="/admin/questions">Бүгд</a></h3>
+        ${openQ.length ? questionsTable(openQ, false) : empty(icon.check, 'Шийдэгдээгүй асуулт алга', 'Бот бүх асуултад мэдлэгийн сангаас хариулсан.')}</div>
+      <div class="card"><h3 class="row"><span class="grow">Сүүлийн чатууд</span><a class="muted" href="/admin/conversations">Бүгд</a></h3>
+        ${recent.length ? `<div class="list">${recent.map((c) => convItem(c)).join('')}</div>` : empty(icon.inbox, 'Чат алга')}</div></div>`;
+
+    const usage = `<div class="cols">
+      <div class="card"><h3>AI токен, загвараар</h3>${usageTable('Өнөөдөр', useToday)}<div style="height:12px"></div>${usageTable('Сүүлийн 30 хоног', use30)}
+        <p class="muted" style="margin-bottom:0">Anthropic-ийн жагсаалтын үнээр тооцсон ойролцоо дүн. Үнэ өөрчлөгдвөл BOT_MODEL_PRICES-ээр засна.</p></div>
+      <div class="card"><h3>Өдрөөр</h3><div class="tbl"><table><tr><th>Өдөр</th><th class="num">Харилцагч</th><th class="num">Бот</th><th class="num hide-m">AI дуудлага</th><th class="num">Зардал</th></tr>
+        ${[...days].reverse().filter((d) => byDay.has(d)).map((d) => { const x = byDay.get(d); return `<tr><td>${esc(d)}</td><td class="num">${x.user_messages}</td><td class="num">${x.bot_messages}</td><td class="num hide-m">${x.ai_calls}</td><td class="num">${money(costByDay.get(d), 4)}</td></tr>`; }).join('')
+          || '<tr><td colspan="5" class="muted">Мессеж алга</td></tr>'}</table></div></div></div>`;
+
+    await page(res, 'Тойм', `${flash(req.query)}<div class="stack"><h2 style="margin:0;font-size:16px">Өнөөдөр</h2>${kpis}${cap}${charts}${lists}${usage}</div>`,
+      { active: 'overview', sub: `Өнөөдөр, ${esc(t(new Date()).slice(0, 10))} · өчигдрийн мөн цагтай харьцуулсан` });
   }));
 
   const usageTable = (title, rows) => {
@@ -137,51 +166,63 @@ export function createAdminRouter(deps) {
     const body = rows.map((u) => {
       const c = costUsd(u.model, u.input_tokens, u.output_tokens);
       if (c === null) unknown = true; else total += c;
-      return `<tr><td>${esc(u.model)}</td><td>${u.calls}</td><td>${u.input_tokens.toLocaleString('en-US')}</td><td>${u.output_tokens.toLocaleString('en-US')}</td><td>${c === null ? '?' : `$${c.toFixed(4)}`}</td></tr>`;
+      return `<tr><td>${esc(u.model)}</td><td class="num">${u.calls}</td><td class="num hide-m">${u.input_tokens.toLocaleString('en-US')}</td><td class="num hide-m">${u.output_tokens.toLocaleString('en-US')}</td><td class="num">${c === null ? '?' : `$${c.toFixed(4)}`}</td></tr>`;
     }).join('');
-    return `<h4>${esc(title)}</h4><table><tr><th>Загвар</th><th>Дуудлага</th><th>Орох токен</th><th>Гарах токен</th><th>Зардал</th></tr>
+    return `<div class="muted" style="font-weight:600;margin-bottom:4px">${esc(title)}</div><div class="tbl"><table><tr><th>Загвар</th><th class="num">Дуудлага</th><th class="num hide-m">Орох токен</th><th class="num hide-m">Гарах токен</th><th class="num">Зардал</th></tr>
       ${body || '<tr><td colspan="5" class="muted">Хэрэглээ алга</td></tr>'}
-      ${rows.length ? `<tr><td><b>Нийт</b></td><td>${rows.reduce((a, u) => a + u.calls, 0)}</td><td></td><td></td><td><b>$${total.toFixed(4)}${unknown ? '+' : ''}</b></td></tr>` : ''}</table>`;
+      ${rows.length ? `<tr><td><b>Нийт</b></td><td class="num">${rows.reduce((a, u) => a + u.calls, 0)}</td><td class="hide-m"></td><td class="hide-m"></td><td class="num"><b>$${total.toFixed(4)}${unknown ? '+' : ''}</b></td></tr>` : ''}</table></div>`;
   };
 
-  const convTable = (rows) => `<table><tr><th>Пэйж</th><th>Төлөв</th><th>Сүүлийн мессеж</th><th>Шинэчлэгдсэн</th></tr>
-    ${rows.map((c) => `<tr><td>${esc(c.page_name || c.page_id)}</td><td>${statusPill(c)}</td>
-      <td><a href="/admin/c/${c.id}">${esc((c.last_message || '').slice(0, 90)) || '(хоосон)'}</a></td><td class="muted">${esc(t(c.updated_at))}</td></tr>`).join('')
-      || '<tr><td colspan="4" class="muted">Чат алга</td></tr>'}</table>`;
+  const convItem = (c, sel = null, qs = '') => `<a class="item${sel === c.id ? ' on' : ''}" href="/admin/c/${c.id}${qs}">${avatar(c.psid || c.id, String(c.id).slice(-2))}
+    <div class="main"><div class="t1"><b>${esc(custName(c))}</b>${shortPill(c)}<span class="muted">${esc(rel(c.updated_at))}</span></div>
+    <div class="t2">${esc(c.page_name || c.page_id)} · ${esc((c.last_message || '').slice(0, 120)) || '(хоосон)'}</div></div></a>`;
 
-  // ---------- Conversations ----------
-  r.get('/admin/conversations', wrap(async (req, res) => {
+  // ---------- Inbox: list on the left, the chosen chat on the right ----------
+  const inbox = async (req, res, selId) => {
     const pages = await listPages();
-    const page = pages.find((p) => p.id === req.query.page) ? req.query.page : null;
+    const pageId = pages.find((p) => p.id === req.query.page) ? req.query.page : null;
     const status = ['bot', 'human'].includes(req.query.status) ? req.query.status : null;
-    const rows = await store.listConversations({ pageId: page, status, limit: 100 });
-    const opt = (v, label, cur) => `<option value="${esc(v)}"${v === (cur || '') ? ' selected' : ''}>${esc(label)}</option>`;
-    res.send(layout('Чатууд', `${flash(req.query)}<div class="card"><form class="row" method="get">
-      <select name="page" style="width:auto">${opt('', 'Бүх пэйж', page)}${pages.map((p) => opt(p.id, p.name, page)).join('')}</select>
-      <select name="status" style="width:auto">${opt('', 'Бүх төлөв', status)}${opt('bot', 'Бот', status)}${opt('human', 'Ажилтан', status)}</select>
-      <button class="sec">Шүүх</button></form></div><div class="card">${convTable(rows)}</div>`));
-  }));
+    const rows = await store.listConversations({ pageId, status, limit: 100 });
+    const qsOf = (extra = {}) => { const p = new URLSearchParams({ ...(pageId ? { page: pageId } : {}), ...(status ? { status } : {}), ...extra }); const s = p.toString(); return s ? `?${s}` : ''; };
+    const chip = (label, st) => `<a class="chip${(st || null) === status ? ' on' : ''}" href="/admin/conversations${(() => { const p = new URLSearchParams({ ...(pageId ? { page: pageId } : {}), ...(st ? { status: st } : {}) }).toString(); return p ? `?${p}` : ''; })()}">${esc(label)}</a>`;
+    const listPane = `<div class="card listpane">
+      <form method="get" action="/admin/conversations" class="row" style="padding:2px 2px 10px">${status ? `<input type="hidden" name="status" value="${esc(status)}">` : ''}
+        <select name="page" onchange="this.form.submit()" aria-label="Пэйж"><option value="">Бүх пэйж</option>${pages.map((p) => `<option value="${esc(p.id)}"${p.id === pageId ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+        <noscript><button class="sec">Шүүх</button></noscript></form>
+      <div class="chips" style="padding:0 2px 10px">${chip('Бүгд', null)}${chip('Бот', 'bot')}${chip('Ажилтан хүлээж буй', 'human')}</div>
+      <div class="list">${rows.map((c) => convItem(c, selId, qsOf())).join('') || empty(icon.inbox, 'Чат алга', status === 'human' ? 'Ажилтан хүлээж буй чат алга.' : 'Харилцагч бичихэд энд харагдана.')}</div></div>`;
 
-  r.get('/admin/c/:id', wrap(async (req, res) => {
+    let convPane = `<div class="card convpane hide-m" style="display:grid;place-items:center">${empty(icon.chat, 'Чат сонгоно уу', 'Зүүн талын жагсаалтаас чатаа сонго.')}</div>`;
+    let title = 'Чатууд';
+    if (selId) {
+      const c = await store.getConversation(selId);
+      if (!c) return res.status(404).send(layout('Олдсонгүй', empty(icon.chat, 'Чат олдсонгүй'), { active: 'chats' }));
+      const [msgs, leads] = await Promise.all([store.recentMessages(selId, 200), store.listLeads({ limit: 200 })]);
+      const pageName = pages.find((p) => p.id === c.page_id)?.name || c.page_id;
+      const myLeads = leads.filter((l) => l.page_id === c.page_id && l.psid === c.psid);
+      title = custName(c);
+      convPane = `<div class="card convpane">
+        <div class="convhead"><a class="iconbtn only-m" href="/admin/conversations${qsOf()}" aria-label="Буцах">${icon.back}</a>${avatar(c.psid || c.id, String(c.id).slice(-2))}
+          <div class="who"><b>${esc(custName(c))}</b> ${shortPill(c)}<div class="muted">${esc(pageName)}${c.status === 'human' && c.paused_until ? ` · бот ${esc(t(c.paused_until).slice(11))} хүртэл зогссон` : ''}</div></div>
+          <div class="act">${c.status === 'human'
+    ? `<form class="inline" method="post" action="/admin/c/${selId}/resume"><button><span class="hide-m">Ботыг үргэлжлүүлэх</span><span class="only-m">Бот асаах</span></button></form>`
+    : `<form class="inline" method="post" action="/admin/c/${selId}/pause"><button class="sec"><span class="hide-m">Ботыг 24 цаг зогсоох</span><span class="only-m">Бот зогсоох</span></button></form>`}</div></div>
+        ${myLeads.length ? `<div class="leadbar"><b>Лид:</b> ${myLeads.map((l) => `${esc(l.name || '-')} · ${esc(l.phone || '-')} · ${esc(l.company || '-')} · ${esc(l.need || '')} <span class="muted">${esc(t(l.created_at))}</span>`).join('<br>')}</div>` : ''}
+        <div class="msgs">${msgs.map((m) => `<div class="msg ${esc(m.role)}"><span class="meta">${esc(ROLE[m.role] || m.role)} · ${esc(t(m.created_at))}</span>${esc(m.text)}</div>`).join('') || empty(icon.chat, 'Мессеж алга')}</div>
+        <form class="composer" method="post" action="/admin/c/${selId}/reply"><textarea name="text" rows="1" maxlength="2000" required placeholder="Пэйжийн нэрээр хариу бичих…" title="⌘/Ctrl + Enter дарж илгээнэ"></textarea><button aria-label="Илгээх">${icon.send}<span class="hide-m">Илгээх</span></button></form>
+        <details class="danger"><summary>Илгээсний дараа бот 24 цаг зогсоно. Харилцагч сүүлийн 24 цагт бичсэн байх ёстой. · Бусад үйлдэл</summary>
+          <form method="post" action="/admin/c/${selId}/delete" onsubmit="return confirm('Энэ харилцагчийн бүх мессеж, лидийг бүрмөсөн устгах уу? Буцаах боломжгүй.')" class="row" style="margin-top:6px">
+          <button class="danger">Харилцагчийн өгөгдлийг устгах</button><span>Зөвхөн харилцагч устгуулахыг хүссэн үед.</span></form></details></div>`;
+    }
+    await page(res, title, `${flash(req.query)}<div class="inbox${selId ? ' has-conv' : ''}">${listPane}${convPane}</div>`,
+      { active: 'chats', sub: selId ? '' : `${rows.length} чат` });
+  };
+
+  r.get('/admin/conversations', wrap((req, res) => inbox(req, res, null)));
+  r.get('/admin/c/:id', wrap((req, res) => {
     const id = Number(req.params.id);
-    const c = Number.isInteger(id) ? await store.getConversation(id) : null;
-    if (!c) return res.status(404).send(layout('Олдсонгүй', '<p>Чат олдсонгүй.</p>'));
-    const [msgs, leads, pages] = await Promise.all([store.recentMessages(id, 200), store.listLeads({ limit: 200 }), listPages()]);
-    const pageName = pages.find((p) => p.id === c.page_id)?.name || c.page_id;
-    const myLeads = leads.filter((l) => l.page_id === c.page_id && l.psid === c.psid);
-    res.send(layout(`Чат #${id}`, `${flash(req.query)}
-      <div class="card"><div class="row"><b>${esc(pageName)}</b> ${statusPill(c)} <span class="muted">#${id} · ${esc(c.brand)}</span>
-      <span style="margin-left:auto" class="row">
-        ${c.status === 'human'
-    ? `<form class="inline" method="post" action="/admin/c/${id}/resume"><button>Ботыг үргэлжлүүлэх</button></form>`
-    : `<form class="inline" method="post" action="/admin/c/${id}/pause"><button class="sec">Ботыг 24 цаг зогсоох</button></form>`}
-      </span></div></div>
-      ${myLeads.length ? `<div class="card"><b>Лид</b>${myLeads.map((l) => `<div>${esc(l.name || '')} · ${esc(l.phone || '')} · ${esc(l.company || '')} · ${esc(l.need || '')} <span class="muted">${esc(t(l.created_at))}</span></div>`).join('')}</div>` : ''}
-      <div class="card">${msgs.map((m) => `<div class="msg ${esc(m.role)}"><span class="muted">${esc(ROLE[m.role] || m.role)} · ${esc(t(m.created_at))}</span>\n${esc(m.text)}</div>`).join('') || '<p class="muted">Мессеж алга</p>'}</div>
-      <div class="card"><form method="post" action="/admin/c/${id}/reply"><p><textarea name="text" rows="3" maxlength="2000" required placeholder="Пэйжийн нэрээр хариу бичих"></textarea></p>
-      <button>Илгээх</button> <span class="muted">Илгээсний дараа бот 24 цаг зогсоно. Харилцагч сүүлийн 24 цагт бичсэн байх ёстой.</span></form></div>
-      <div class="card"><form method="post" action="/admin/c/${id}/delete" onsubmit="return confirm('Энэ харилцагчийн бүх мессеж, лидийг бүрмөсөн устгах уу? Буцаах боломжгүй.')">
-      <button class="danger">Харилцагчийн өгөгдлийг устгах</button> <span class="muted">Зөвхөн харилцагч устгуулахыг хүссэн үед.</span></form></div>`));
+    if (!Number.isInteger(id) || id <= 0) return res.status(404).send(layout('Олдсонгүй', empty(icon.chat, 'Чат олдсонгүй'), { active: 'chats' }));
+    return inbox(req, res, id);
   }));
 
   r.post('/admin/c/:id/pause', wrap(async (req, res) => {
@@ -214,34 +255,64 @@ export function createAdminRouter(deps) {
       res.type('text/csv').setHeader('Content-Disposition', 'attachment; filename="leads.csv"');
       return res.send(`\uFEFFdate,brand,name,phone,company,need\n${leads.map((l) => [t(l.created_at), l.brand, l.name, l.phone, l.company, l.need].map(cell).join(',')).join('\n')}\n`);
     }
-    return res.send(layout('Лидүүд', `<div class="card row"><a href="/admin/leads">Бүгд</a> · <a href="/admin/leads?brand=chipmo">Chipmo</a> · <a href="/admin/leads?brand=entry">Entry</a>
-      <a class="btn" style="margin-left:auto" href="/admin/leads?format=csv${brand ? `&brand=${brand}` : ''}">CSV татах</a></div>
-      <div class="card"><table><tr><th>Огноо</th><th>Брэнд</th><th>Нэр</th><th>Утас</th><th>Компани</th><th>Хэрэгцээ</th></tr>
-      ${leads.map((l) => `<tr><td class="muted">${esc(t(l.created_at))}</td><td>${esc(l.brand)}</td><td>${esc(l.name)}</td><td>${esc(l.phone)}</td><td>${esc(l.company)}</td><td>${esc(l.need)}</td></tr>`).join('')
-        || '<tr><td colspan="6" class="muted">Лид алга</td></tr>'}</table></div>`));
+    const chip = (label, b) => `<a class="chip${(b || null) === brand ? ' on' : ''}" href="/admin/leads${b ? `?brand=${b}` : ''}">${esc(label)}</a>`;
+    return page(res, 'Лидүүд', `<div class="stack"><div class="row"><div class="chips grow">${chip('Бүгд', null)}${chip('Chipmo', 'chipmo')}${chip('Entry', 'entry')}</div></div>
+      <div class="card">${leads.length ? `<div class="tbl"><table><tr><th>Огноо</th><th>Брэнд</th><th>Нэр</th><th>Утас</th><th>Компани</th><th>Хэрэгцээ</th></tr>
+      ${leads.map((l) => `<tr><td class="muted">${esc(t(l.created_at))}</td><td><span class="pill plain">${esc(l.brand)}</span></td><td>${esc(l.name)}</td><td>${l.phone ? `<a href="tel:${esc(String(l.phone).replace(/[^\d+]/g, ''))}">${esc(l.phone)}</a>` : ''}</td><td>${esc(l.company)}</td><td>${esc(l.need)}</td></tr>`).join('')}</table></div>`
+    : empty(icon.leads, 'Лид алга', 'Харилцагч утас, нэрээ үлдээхэд бот энд нэмнэ.')}</div></div>`,
+    { active: 'leads', sub: `${leads.length} лид`, actions: `<a class="btn sec" href="/admin/leads?format=csv${brand ? `&brand=${brand}` : ''}">${icon.csv}<span>CSV татах</span></a>` });
+  }));
+
+  // ---------- Questions the bot could not answer ----------
+  const questionsTable = (rows, withResolve) => `<div class="tbl"><table><tr><th>Хэзээ</th><th>Асуулт</th><th class="hide-m">Тайлбар</th><th></th></tr>
+    ${rows.map((e) => `<tr><td class="muted" style="white-space:nowrap">${esc(rel(e.created_at))}</td>
+      <td><span class="pill ${KIND[e.kind]?.[1] || 'plain'}">${esc(KIND[e.kind]?.[0] || e.kind)}</span><div>${esc((e.question || '').slice(0, 300))}</div></td>
+      <td class="muted hide-m">${esc(e.detail || '')}</td>
+      <td style="white-space:nowrap">${e.conversation_id ? `<a href="/admin/c/${e.conversation_id}">Чат</a>` : ''}
+      ${withResolve ? ` <form class="inline" method="post" action="/admin/questions/${e.id}/resolve"><button class="sec">${icon.check}<span class="hide-m">Шийдсэн</span></button></form>` : ''}</td></tr>`).join('')}</table></div>`;
+
+  r.get('/admin/questions', wrap(async (req, res) => {
+    const resolved = req.query.resolved === '1';
+    const rows = await store.listEvents({ kinds: ['unknown', 'handoff', 'cap'], resolved, limit: 200 });
+    await page(res, 'Асуултууд', `${flash(req.query)}<div class="stack">
+      <div class="chips"><a class="chip${resolved ? '' : ' on'}" href="/admin/questions">Шийдээгүй</a><a class="chip${resolved ? ' on' : ''}" href="/admin/questions?resolved=1">Шийдсэн</a></div>
+      <div class="card">${rows.length ? questionsTable(rows, !resolved) : empty(icon.check, resolved ? 'Шийдсэн асуулт алга' : 'Шийдэгдээгүй асуулт алга')}</div>
+      <p class="muted">Бот зөвхөн мэдлэгийн сангаас (kb/) хариулдаг. Хариултыг тэнд нэмээд "Шийдсэн" дарна.</p></div>`,
+    { active: 'questions', sub: 'Бот мэдээгүй, ажилтанд шилжүүлсэн асуултууд' });
+  }));
+
+  r.post('/admin/questions/:id/resolve', wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).send('Bad id');
+    await store.resolveEvent(id);
+    return back(res, '/admin/questions', 'ok', 'Шийдсэн гэж тэмдэглэлээ.');
   }));
 
   // ---------- Pages: webhook apps, thread owners, ice breakers ----------
   r.get('/admin/pages', wrap(async (req, res) => {
     const pages = await listPages();
     const cur = pages.find((p) => p.id === req.query.page) || pages[0];
-    if (!cur) return res.send(layout('Пэйжүүд', '<p>Пэйж холбогдоогүй байна.</p>'));
+    if (!cur) return page(res, 'Пэйжүүд', `<div class="card">${empty(icon.pages, 'Пэйж холбогдоогүй байна')}</div>`, { active: 'pages' });
     const [d, threads] = await Promise.all([
       messenger.diagnose(cur.id).catch((e) => ({ error: e.message })),
       messenger.recentThreads(cur.id, 10).catch((e) => ({ error: e.message })),
     ]);
     const ice = (d.messenger_profile?.ice_breakers?.[0]?.call_to_actions || []).map((x) => x.question);
+    const ours = (d.subscribed_apps || []).some((a) => a.name === 'pages-mcp' || String(a.id || '') === String(appId));
     const owner = (th) => (th.owner_error ? `<span class="muted">${esc(th.owner_error)}</span>`
-      : !th.owner_app_id ? 'Пэйжийн inbox' : th.owner_app_id === String(appId) ? '<span class="pill bot">Манай бот</span>' : `<span class="pill human">Өөр апп ${esc(th.owner_app_id)}</span>`);
-    res.send(layout('Пэйжүүд', `${flash(req.query)}<div class="card row">${pages.map((p) => `<a href="/admin/pages?page=${esc(p.id)}"${p.id === cur.id ? ' style="font-weight:700"' : ''}>${esc(p.name)}</a>`).join(' · ')}</div>
-      <div class="card"><h3>${esc(cur.name)} <span class="muted">${esc(cur.id)}</span></h3>
-      <p><b>Webhook-д холбогдсон апп:</b> ${d.error ? esc(d.error) : (d.subscribed_apps || []).map((a) => `${esc(a.name)} <span class="muted">[${esc((a.fields || []).join(', '))}]</span>`).join('; ') || 'алга'}</p>
-      <form method="post" action="/admin/pages/${esc(cur.id)}/subscribe"><button class="sec">Ботыг энэ пэйжид холбох</button></form></div>
-      <div class="card"><h3>Сүүлийн чатыг хэн барьж байна</h3>${threads.error ? `<p class="muted">${esc(threads.error)}</p>` : `<table><tr><th>Харилцагч</th><th>Шинэчлэгдсэн</th><th>Удирдаж буй</th><th></th></tr>
-      ${threads.map((th) => `<tr><td>${esc(th.name || '')}</td><td class="muted">${esc(t(th.updated_time))}</td><td>${owner(th)}</td>
-        <td>${th.psid && th.owner_app_id && th.owner_app_id !== String(appId) ? `<form class="inline" method="post" action="/admin/pages/${esc(cur.id)}/take"><input type="hidden" name="psid" value="${esc(th.psid)}"><button class="sec">Бот руу шилжүүлэх</button></form>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Чат алга</td></tr>'}</table>`}</div>
-      <div class="card"><h3>Санал болгох асуултууд (ice breakers)</h3><p class="muted">Шинэ чат нээсэн хүнд харагдана. 4 хүртэл, тус бүр 80 тэмдэгт. Хоосон орхивол устна.</p>
-      <form method="post" action="/admin/pages/${esc(cur.id)}/ice">${[0, 1, 2, 3].map((i) => `<p><input name="q${i}" maxlength="80" value="${esc(ice[i] || '')}"></p>`).join('')}<button>Хадгалах</button></form></div>`));
+      : !th.owner_app_id ? '<span class="pill plain">Пэйжийн inbox</span>' : th.owner_app_id === String(appId) ? '<span class="pill good">Манай бот</span>' : `<span class="pill human">Өөр апп ${esc(th.owner_app_id)}</span>`);
+    await page(res, 'Пэйжүүд', `${flash(req.query)}<div class="stack">
+      <div class="chips">${pages.map((p) => `<a class="chip${p.id === cur.id ? ' on' : ''}" href="/admin/pages?page=${esc(p.id)}">${esc(p.name)}</a>`).join('')}</div>
+      <div class="card"><h3 class="row"><span class="grow">${esc(cur.name)} <span class="muted">${esc(cur.id)}</span></span>${d.error ? '' : ours ? '<span class="pill good">Бот холбогдсон</span>' : '<span class="pill bad">Бот холбогдоогүй</span>'}</h3>
+        <p style="margin-top:0"><span class="muted">Webhook-д холбогдсон апп:</span> ${d.error ? esc(d.error) : (d.subscribed_apps || []).map((a) => `${esc(a.name)} <span class="muted">[${esc((a.fields || []).join(', '))}]</span>`).join('; ') || 'алга'}</p>
+        <form method="post" action="/admin/pages/${esc(cur.id)}/subscribe"><button class="sec">Ботыг энэ пэйжид холбох</button></form></div>
+      <div class="cols">
+        <div class="card"><h3>Сүүлийн чатыг хэн барьж байна</h3>${threads.error ? `<p class="muted">${esc(threads.error)}</p>` : threads.length ? `<div class="tbl"><table><tr><th>Харилцагч</th><th>Шинэчлэгдсэн</th><th>Удирдаж буй</th><th></th></tr>
+        ${threads.map((th) => `<tr><td>${esc(th.name || '')}</td><td class="muted">${esc(rel(th.updated_time))}</td><td>${owner(th)}</td>
+          <td>${th.psid && th.owner_app_id && th.owner_app_id !== String(appId) ? `<form class="inline" method="post" action="/admin/pages/${esc(cur.id)}/take"><input type="hidden" name="psid" value="${esc(th.psid)}"><button class="sec">Бот руу</button></form>` : ''}</td></tr>`).join('')}</table></div>` : empty(icon.chat, 'Чат алга')}</div>
+        <div class="card"><h3>Санал болгох асуултууд</h3><p class="muted" style="margin-top:-6px">Шинэ чат нээсэн хүнд харагдана. 4 хүртэл, тус бүр 80 тэмдэгт. Хоосон орхивол устна.</p>
+          <form method="post" action="/admin/pages/${esc(cur.id)}/ice" class="stack">${[0, 1, 2, 3].map((i) => `<input name="q${i}" maxlength="80" value="${esc(ice[i] || '')}" placeholder="Асуулт ${i + 1}">`).join('')}<div><button>Хадгалах</button></div></form></div>
+      </div></div>`, { active: 'pages' });
   }));
 
   const pageGuard = async (id) => (await listPages()).find((p) => p.id === id);
