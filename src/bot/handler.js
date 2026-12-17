@@ -55,7 +55,9 @@ export async function handleComment(ev, deps) {
   if (!cfg.comments) return { skipped: 'comment replies off' };
   if (!commentMatches(ev.text, cfg.keywords)) return { skipped: 'no keyword' };
   const key = { commentId: ev.comment_id, pageId: ev.page_id, postId: ev.post_id, fromId: ev.from_id };
-  if (await store.commentReplied(key)) return { skipped: 'already replied' };
+  // One private reply per person in frequencyDays, across all posts and reels.
+  const since = new Date(Date.now() - cfg.frequencyDays * 24 * 3600_000);
+  if (await store.commentReplied({ ...key, since })) return { skipped: 'already replied' };
   let sent;
   try {
     sent = await deps.messenger.privateReply(ev.page_id, ev.comment_id, cfg.commentText, cfg.commentButton);

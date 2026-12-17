@@ -535,7 +535,7 @@ export function createAdminRouter(deps) {
           <small>Бот "үнийн санал" гэж асуухад ч эдгээр нь очно.</small></div></div>
       <div class="card stack"><h3>Пост, reel-ийн коммент</h3>
         <label class="switch"><input type="checkbox" name="comments"${cfg.comments ? ' checked' : ''}><div><b>Коммент бичсэн хүнд Messenger-ээр хариулах</b>
-          <span>Boost-тэй, boost-гүй бүх пост, reel. Нэг коммент, нэг хүнд нэг пост дээр нэг л удаа. Хүн товчийг дарж хариулахад доорх хавсралтууд очно.</span></div></label>
+          <span>Boost-тэй, boost-гүй бүх пост, reel. Нэг хүнд ${esc(cfg.frequencyDays)} хоногт нэг л удаа (бүх пост, reel нийлээд; хугацааг дээрх "Шинэ чат" хэсэгт тохируулна). Хүн товчийг дарж хариулахад доорх хавсралтууд очно.</span></div></label>
         <label class="field"><span>Түлхүүр үгс</span><textarea name="keywords" rows="2" placeholder="үнэ, мэдээлэл, demo">${esc(cfg.keywords.join(', '))}</textarea><small>Таслалаар тусгаарлана. Хоосон бол бүх комментод хариулна.</small></label>
         <label class="field"><span>Messenger-ээр очих мессеж</span><textarea name="commentText" rows="3" maxlength="600">${esc(cfg.commentText)}</textarea></label>
         <label class="field" style="max-width:320px"><span>Товчны бичиг</span><input name="commentButton" maxlength="20" value="${esc(cfg.commentButton)}"><small>20 тэмдэгт хүртэл</small></label>

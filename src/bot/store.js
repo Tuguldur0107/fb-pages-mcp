@@ -161,10 +161,11 @@ export function createPgStore(pool) {
       await pool.query(`INSERT INTO bot_settings (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [key, JSON.stringify(value)]);
     },
     /** True if this comment, or another comment by the same person on the same post, already got a reply. */
-    async commentReplied({ commentId, pageId, postId, fromId }) {
+    // Already answered: this comment, this person on this post, or (with since) this person on any post since then.
+    async commentReplied({ commentId, pageId, postId, fromId, since = null }) {
       return !!(await one(
-        `SELECT 1 AS x FROM bot_comment_replies WHERE comment_id=$1 OR (page_id=$2 AND post_id=$3 AND from_id=$4) LIMIT 1`,
-        [commentId, pageId, postId || '', fromId || ''],
+        `SELECT 1 AS x FROM bot_comment_replies WHERE comment_id=$1 OR (page_id=$2 AND from_id=$4 AND (post_id=$3 OR ($5::timestamptz IS NOT NULL AND created_at > $5))) LIMIT 1`,
+        [commentId, pageId, postId || '', fromId || '', since],
       ));
     },
     async saveCommentReply({ commentId, pageId, postId, fromId, psid }) {
