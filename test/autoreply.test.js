@@ -47,7 +47,7 @@ test('webhook: feed comments become comment events; the Page own comments and ed
   assert.deepEqual({ ...evs[0], ts: undefined }, { type: 'comment', page_id: CHIPMO, mid: 'comment:C1', comment_id: 'C1', post_id: 'P_1', parent_id: null, from_id: 'F1', text: 'үнэ?', ts: undefined });
 });
 
-test('comment: off by default, then one private reply per comment and per person per post', async () => {
+test('comment: off by default, then one private reply per person in frequencyDays, never twice on one post', async () => {
   const off = deps([{ text: 'x' }]);
   assert.equal((await handleEvent(comment('C1', 'үнэ'), off)).skipped, 'comment replies off');
   assert.equal(off.messenger.sent.length, 0);
@@ -61,7 +61,10 @@ test('comment: off by default, then one private reply per comment and per person
   assert.equal(d.messenger.sent[0].button, 'Үнийн санал авах');
   assert.equal((await handleEvent(comment('C2', 'үнэ үнэ'), d)).skipped, 'already replied', 'same person, same post');
   assert.equal((await handleEvent(comment('C3', 'үнэ', 'F2'), d)).privateReply, true, 'another person');
-  assert.equal((await handleEvent(comment('C4', 'үнэ', 'F1', 'P_2'), d)).privateReply, true, 'same person, another post');
+  assert.equal((await handleEvent(comment('C4', 'үнэ', 'F1', 'P_2'), d)).skipped, 'already replied', 'same person, another post, within the frequency');
+  d.store.s.comments.filter((c) => c.fromId === 'F1').forEach((c) => { c.at = new Date(Date.now() - 8 * 24 * 3600_000); });
+  assert.equal((await handleEvent(comment('C6', 'үнэ', 'F1', 'P_3'), d)).privateReply, true, 'same person, another post, after the frequency');
+  assert.equal((await handleEvent(comment('C7', 'үнэ', 'F1', 'P_1'), d)).skipped, 'already replied', 'never twice on the same post');
   assert.equal((await handleEvent(comment('C5', 'үнэ', 'F9', 'P_9', ENTRY), d)).skipped, 'brand has no price offer');
   assert.ok(d.store.s.msgs.some((m) => m.text === COMMENT_OFFER_MARKER));
 });

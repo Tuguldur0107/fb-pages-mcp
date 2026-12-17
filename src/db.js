@@ -134,6 +134,7 @@ export async function migrate() {
       created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS bot_comment_replies_person_idx ON bot_comment_replies (page_id, post_id, from_id);
+    CREATE INDEX IF NOT EXISTS bot_comment_replies_recent_idx ON bot_comment_replies (page_id, from_id, created_at);
     CREATE TABLE IF NOT EXISTS bot_assets (
       key            TEXT PRIMARY KEY,             -- page_id:file:sha1 -> reusable Messenger attachment_id
       attachment_id  TEXT NOT NULL,

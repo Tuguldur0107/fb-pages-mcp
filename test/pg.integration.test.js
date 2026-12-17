@@ -80,6 +80,8 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
     assert.equal(await store.saveCommentReply(cr), false);
     assert.equal(await store.commentReplied({ ...cr, commentId: 'C2' }), true, 'same person, same post');
     assert.equal(await store.commentReplied({ ...cr, commentId: 'C3', postId: 'P_2' }), false);
+    assert.equal(await store.commentReplied({ ...cr, commentId: 'C3', postId: 'P_2', since: new Date(Date.now() - 3600_000) }), true, 'same person, any post, within the window');
+    assert.equal(await store.commentReplied({ ...cr, commentId: 'C3', postId: 'P_2', since: new Date(Date.now() + 60_000) }), false, 'outside the window');
     const [lead] = await store.listLeads({});
     assert.equal(lead.status, 'new');
     assert.ok(lead.conversation_id > 0, 'lead links to its chat');
