@@ -2,7 +2,7 @@
 import path from 'node:path';
 import express from 'express';
 import { config } from '../config.js';
-import { pool, getPageToken } from '../db.js';
+import { pool, getPageToken, listPages } from '../db.js';
 import { createPgStore } from './store.js';
 import { createWebhookRouter } from './webhook.js';
 import { startBotWorker } from './worker.js';
@@ -15,6 +15,7 @@ import { checkPages } from './pagecheck.js';
 import { systemPromptFor } from './prompt.js';
 import { createBotActions } from './actions.js';
 import { createSettings } from './settings.js';
+import { startCommentPoller } from './commentpoll.js';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
 export const ASSETS_DIR = path.join(ROOT, 'assets');
@@ -50,6 +51,12 @@ export function mountBot(app) {
     enqueue: (pageId, ev) => botStore.enqueue(pageId, ev),
     kick: worker.kick,
   }));
-  console.log(`[bot] Messenger bot on (model ${config.bot.model}, hard ${config.bot.hardModel})`);
+  if (config.bot.commentPollMs > 0) {
+    startCommentPoller({
+      listPages, brandForPage, messenger: botMessenger, settings: botSettings,
+      enqueue: (pageId, ev) => botStore.enqueue(pageId, ev), kick: worker.kick, intervalMs: config.bot.commentPollMs,
+    });
+  }
+  console.log(`[bot] Messenger bot on (model ${config.bot.model}, hard ${config.bot.hardModel}${config.bot.commentPollMs > 0 ? `, comments checked every ${config.bot.commentPollMs / 1000}s` : ''})`);
   checkPages({ messenger: botMessenger }).catch((e) => console.error('[bot] page check failed:', e.message));
 }
