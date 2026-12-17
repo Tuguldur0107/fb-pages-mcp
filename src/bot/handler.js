@@ -51,8 +51,15 @@ export async function handleEvent(ev, deps) {
   }
 
   await deps.messenger.typing(ev.page_id, ev.psid);
+  const weekAgo = new Date(now.getTime() - 7 * 24 * HOUR);
+  // First message of a new chat on a price-offer brand: the 11 images go out automatically after the reply.
+  const autoOffer = !!(deps.autoPriceOffer && brand.priceOffer
+    && (await store.countUserMessagesSince(conv.id, new Date(0))) === 1
+    && !(await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, weekAgo)));
   const history = toHistory(await store.recentMessages(conv.id, deps.historyTurns));
-  const out = await deps.llm.respond({ system: deps.systemPromptFor(brand.key), brand, history });
+  let system = deps.systemPromptFor(brand.key);
+  if (autoOffer) system += `\n\nЭнэ бол харилцагчийн анхны мессеж. Таны хариултын дараа үнийн саналын 11 зураг автоматаар илгээгдэнэ: хариултдаа үүнийг нэг өгүүлбэрээр дурд, send_price_offer дуудах шаардлагагүй.`;
+  const out = await deps.llm.respond({ system, brand, history });
 
   const names = new Set(out.actions.map((a) => a.name));
   let text = out.text;
@@ -71,8 +78,7 @@ export async function handleEvent(ev, deps) {
     await notify.send(`🧲 Шинэ лид (${who})\nНэр: ${l.name || '-'}\nУтас: ${l.phone || '-'}\nБайгууллага: ${l.company || '-'}\nХэрэгцээ: ${l.need || '-'}\nСүүлийн мессеж: ${ev.text}`);
   }
 
-  if (names.has('send_price_offer') && brand.priceOffer) {
-    const weekAgo = new Date(now.getTime() - 7 * 24 * HOUR);
+  if ((autoOffer || names.has('send_price_offer')) && brand.priceOffer) {
     if (!(await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, weekAgo))) {
       let sent = 0;
       try {

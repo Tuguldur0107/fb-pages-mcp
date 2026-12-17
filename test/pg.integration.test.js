@@ -61,6 +61,8 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
     const daily = await store.daily(7, 480);
     assert.equal(daily.length, 1);
     assert.ok(daily[0].user_messages >= 2);
+    const usage = await store.usageByModel(new Date(Date.now() - 3600_000));
+    assert.ok(usage.length >= 1 && typeof usage[0].input_tokens === 'number' && usage[0].calls >= 1, JSON.stringify(usage));
     // privacy request: delete everything about this customer
     const { rows: [{ id: convId }] } = await pool.query('SELECT id::int AS id FROM bot_conversations');
     const del = await store.deleteUserData(convId);

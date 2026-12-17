@@ -109,3 +109,18 @@ test('history: staff shown as assistant with a label, price-offer marker kept', 
   ]);
   assert.deepEqual(h, [{ role: 'user', text: 'a' }, { role: 'assistant', text: '[Ажилтан] b' }, { role: 'assistant', text: PRICE_OFFER_MARKER }]);
 });
+
+test('autoPriceOffer: first message of a new chipmo chat gets the 11 images, later ones do not', async () => {
+  const d = deps([{ text: 'Сайн байна уу!' }, { text: 'ok' }], { autoPriceOffer: true });
+  const r = await handleEvent(msg('m1', 'hi'), d);
+  assert.equal(r.imagesSent, 11);
+  assert.match(d.llm.calls[0].system, /анхны мессеж/);
+  assert.equal(d.messenger.sent[0].type, 'text');
+  await handleEvent(msg('m2', 'Баярлалаа'), d);
+  assert.equal(d.messenger.sent.filter((x) => x.type === 'image').length, 11);
+  assert.equal(d.llm.calls[1].system, 'prompt:chipmo');
+  const e = deps([{ text: 'Hi' }], { autoPriceOffer: true });
+  await handleEvent(msg('m1', 'hi', ENTRY), e);
+  assert.equal(e.messenger.sent.filter((x) => x.type === 'image').length, 0);
+  assert.equal(e.llm.calls[0].system, 'prompt:entry');
+});
