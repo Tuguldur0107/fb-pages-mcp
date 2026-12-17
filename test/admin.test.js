@@ -18,7 +18,20 @@ function fakes() {
     async dailyUsage() { return [{ day: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10), model: 'claude-haiku-5-5', input_tokens: 1000, output_tokens: 500 }]; },
     async listEvents({ resolved }) { return resolved ? [] : [{ id: 7, conversation_id: 1, kind: 'unknown', question: 'Ажлын цаг <x>?', detail: 'алга', created_at: now, page_name: 'Chipmo' }]; },
     async resolveEvent(id) { calls.push(['resolve', id]); return true; },
+    async handoffAnswers() { return [{ conversation_id: 1, asked: new Date(Date.now() - 3600_000), answered: new Date(Date.now() - 3000_000) }, { conversation_id: 2, asked: new Date(Date.now() - 600_000), answered: null }]; },
+    async leadFunnel() { return [{ status: 'new', n: 1, value: 0 }, { status: 'won', n: 2, value: 5000000 }, { status: 'lost', n: 1, value: 0 }]; },
+    async updateLead(id, v) { calls.push(['lead', id, v]); return id === 5; },
     saved: new Map(),
+    audits: [],
+    users: [],
+    async audit(e) { this.audits.push(e); },
+    async listAudit() { return this.audits.map((a, i) => ({ id: i + 1, ...a, user_name: a.userName, created_at: new Date() })).reverse(); },
+    async getUser(id) { const u = this.users.find((x) => x.id === id); return u ? { ...u } : null; },
+    async getUserForLogin(name) { return this.users.find((x) => x.username === name.toLowerCase()) || null; },
+    async listUsers() { return this.users.map(({ password_hash, ...u }) => u); },
+    async createUser(u) { if (this.users.some((x) => x.username === u.username)) return null; const id = this.users.length + 1; this.users.push({ id, username: u.username, name: u.name, role: u.role, active: true, password_hash: u.passwordHash }); return { id }; },
+    async updateUser(id, v) { const u = this.users.find((x) => x.id === id); if (!u) return false; if (v.role) u.role = v.role; if (v.active !== undefined && v.active !== null) u.active = v.active; if (v.passwordHash) u.password_hash = v.passwordHash; return true; },
+    async touchLogin() {},
     async getSetting(k) { return this.saved.get(k) ?? null; },
     async setSetting(k, v) { this.saved.set(k, v); calls.push(['setting', k]); },
     async listConversations() { return [{ ...conv, page_name: 'Chipmo', last_message: 'hi <b>' }]; },
@@ -45,7 +58,7 @@ function fakes() {
 async function start() {
   const f = fakes();
   const app = express();
-  app.use(createAdminRouter({ secret: 's3cret', sessionKey: Buffer.alloc(32, 7), ...f, settings: createSettings({ store: f.store, env: {} }), brandForPage: (id) => (id === 'P1' ? { priceOffer: true } : null), listPages: async () => [{ id: 'P1', name: 'Chipmo' }], appId: '111' }));
+  app.use(createAdminRouter({ secret: 's3cret', sessionKey: Buffer.alloc(32, 7), ...f, settings: createSettings({ store: f.store, env: {} }), notify: { async diagnose() { return { bot: '@ChipmoBot', chatId: '-55', error: 'Bad Request: chat not found', hint: 'нэмэгдээгүй <x>' }; }, lastResult: () => null, async send() { return false; } }, brandForPage: (id) => (id === 'P1' ? { priceOffer: true } : null), listPages: async () => [{ id: 'P1', name: 'Chipmo' }], appId: '111' }));
   const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   const post = (path, body, cookie, origin = base) => fetch(base + path, {
@@ -150,6 +163,8 @@ test('admin auto replies: shows the settings, saves them and subscribes the page
     const sess = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
     const html = await (await t.get('/admin/auto', sess)).text();
     assert.ok(html.includes('chipmo-une-sanal-11.png') && html.includes('Comment to message'));
+    assert.ok(html.includes('@ChipmoBot') && html.includes('chat not found') && html.includes('нэмэгдээгүй &lt;x&gt;'), 'Telegram diagnosis shown and escaped');
+    assert.match((await t.post('/admin/notify/test', {}, sess)).headers.get('location'), /err=/);
     const body = new URLSearchParams([['firstMessage', 'on'], ['comments', 'on'], ['images', '1'], ['images', '4'], ['frequencyDays', '3'], ['keywords', 'үнэ, <b>'], ['commentText', 'Сайн уу'], ['commentButton', 'Үнэ']]);
     const r = await fetch(`${t.base}/admin/auto`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: t.base, cookie: sess }, body: body.toString() });
     assert.match(r.headers.get('location'), /^\/admin\/auto\?ok=/);
@@ -161,5 +176,62 @@ test('admin auto replies: shows the settings, saves them and subscribes the page
     const off = await fetch(`${t.base}/admin/auto`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: t.base, cookie: sess }, body: 'frequencyDays=7' });
     assert.equal(off.status, 303);
     assert.deepEqual([t.store.saved.get('auto_reply').firstMessage, t.store.saved.get('auto_reply').comments, t.store.saved.get('auto_reply').images], [false, false, []]);
+  } finally { t.server.close(); }
+});
+
+test('admin leads: pipeline status, value and note are saved and validated', async () => {
+  const t = await start();
+  try {
+    const sess = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
+    const html = await (await t.get('/admin/leads', sess)).text();
+    assert.ok(html.includes('5,000,000₮') && html.includes('67%'), 'won value and conversion');
+    const ok = await t.post('/admin/leads/5', { status: 'won', value: '1,250,000₮', note: 'гэрээ' }, sess);
+    assert.match(ok.headers.get('location'), /^\/admin\/leads\?ok=/);
+    assert.deepEqual(t.calls.at(-1), ['lead', 5, { status: 'won', valueMnt: 1250000, note: 'гэрээ' }]);
+    assert.match((await t.post('/admin/leads/5', { status: 'hacked' }, sess)).headers.get('location'), /err=/);
+    assert.match((await t.post('/admin/leads/5', { status: 'won', value: '12abc' }, sess)).headers.get('location'), /err=/);
+    const home = await (await t.get('/admin', sess)).text();
+    assert.ok(home.includes('10 мин') && home.includes('Хариу хүлээж буй'), 'staff response median shown');
+    const csv = await (await t.get('/admin/leads?format=csv', sess)).text();
+    assert.ok(csv.startsWith('date,brand,name,phone,company,need,status,value_mnt,note'), 'BOM is dropped by fetch; header has the pipeline columns');
+  } finally { t.server.close(); }
+});
+
+test('staff accounts: owner adds staff, staff log in with their own password, limited rights, audit log', async () => {
+  const t = await start();
+  const form = (path, body, cookie) => fetch(t.base + path, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: t.base, ...(cookie ? { cookie } : {}) }, body: new URLSearchParams(body).toString() });
+  try {
+    const owner = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
+    assert.match((await form('/admin/users', { name: 'Сүхбат', username: 'Sukhbat', password: 'short', role: 'staff' }, owner)).headers.get('location'), /err=/, 'weak password refused');
+    assert.match((await form('/admin/users', { name: 'Сүхбат', username: 'sukhbat', password: 'chipmo2026sales', role: 'staff' }, owner)).headers.get('location'), /ok=/);
+    assert.match((await form('/admin/users', { name: 'X', username: 'sukhbat', password: 'chipmo2026sales', role: 'staff' }, owner)).headers.get('location'), /err=/, 'duplicate username');
+    assert.ok(t.store.users[0].password_hash.startsWith('scrypt:') && !t.store.users[0].password_hash.includes('chipmo2026sales'));
+
+    assert.equal((await form('/admin/login', { username: 'sukhbat', secret: 'wrong-password1' })).headers.get('location'), '/admin/login?err=1');
+    const staff = (await form('/admin/login', { username: 'SUKHBAT', secret: 'chipmo2026sales' })).headers.get('set-cookie').split(';')[0];
+    const home = await (await t.get('/admin', staff)).text();
+    assert.ok(home.includes('Сүхбат') && !home.includes('href="/admin/auto"') && !home.includes('href="/admin/users"'), 'staff sees their name and no owner sections');
+    assert.equal((await t.get('/admin/auto', staff)).status, 403);
+    assert.equal((await t.get('/admin/users', staff)).status, 403);
+    assert.equal((await form('/admin/c/1/delete', {}, staff)).status, 403);
+    assert.equal((await t.get('/admin/c/1', staff)).status, 200);
+
+    await form('/admin/c/1/reply', { text: 'Сайн байна уу' }, staff);
+    assert.deepEqual(t.calls.find((c) => c[0] === 'add' && c[1] === 'staff'), ['add', 'staff', 'Сайн байна уу']);
+    const audit = await (await t.get('/admin/audit', owner)).text();
+    assert.ok(audit.includes('Хариу бичсэн') && audit.includes('Сүхбат') && audit.includes('Ажилтан нэмсэн'));
+
+    await form('/admin/users/1', { role: 'staff' }, owner); // active box unticked -> deactivated
+    assert.equal(t.store.users[0].active, false);
+    assert.equal((await t.get('/admin', staff)).headers.get('location'), '/admin/login', 'a deactivated account is logged out');
+    assert.equal((await form('/admin/login', { username: 'sukhbat', secret: 'chipmo2026sales' })).headers.get('location'), '/admin/login?err=1');
+  } finally { t.server.close(); }
+});
+
+test('login attempts are limited', async () => {
+  const t = await start();
+  try {
+    for (let i = 0; i < 10; i++) await t.post('/admin/login', { secret: `nope${i}` });
+    assert.equal((await t.post('/admin/login', { secret: 's3cret' })).headers.get('location'), '/admin/login?err=locked');
   } finally { t.server.close(); }
 });
