@@ -106,20 +106,26 @@ export function createMessenger({ graphVersion, getPageToken, store, fetchImpl =
     /** Uploads a local image once per page (reusable attachment_id cached in bot_assets), then sends it. */
     async sendImageFile(pageId, psid, filePath) {
       const bytes = await readFile(filePath);
-      const key = `${pageId}:${path.basename(filePath)}:${crypto.createHash('sha1').update(bytes).digest('hex')}`;
+      const mime = filePath.endsWith('.png') ? 'image/png' : 'image/jpeg';
+      return this.sendBytes(pageId, psid, { name: path.basename(filePath), mime, kind: 'image', data: bytes });
+    },
+    /** Sends an image or a file (PDF) from memory; uploaded once per page and content. */
+    async sendBytes(pageId, psid, { name, mime, kind, data }) {
+      const bytes = Buffer.from(data);
+      const type = kind === 'image' ? 'image' : 'file';
+      const key = `${pageId}:${name}:${crypto.createHash('sha1').update(bytes).digest('hex')}`;
       let att = await store.assetGet(key);
       if (!att) {
         const form = new FormData();
-        form.append('message', JSON.stringify({ attachment: { type: 'image', payload: { is_reusable: true } } }));
-        const type = filePath.endsWith('.png') ? 'image/png' : 'image/jpeg';
-        form.append('filedata', new Blob([bytes], { type }), path.basename(filePath));
-        const data = await call(pageId, `${pageId}/message_attachments`, form, true);
-        att = String(data.attachment_id);
+        form.append('message', JSON.stringify({ attachment: { type, payload: { is_reusable: true } } }));
+        form.append('filedata', new Blob([bytes], { type: mime }), name);
+        const res = await call(pageId, `${pageId}/message_attachments`, form, true);
+        att = String(res.attachment_id);
         await store.assetSet(key, att);
       }
       await call(pageId, `${pageId}/messages`, {
         recipient: { id: psid }, messaging_type: 'RESPONSE',
-        message: { attachment: { type: 'image', payload: { attachment_id: att } } },
+        message: { attachment: { type, payload: { attachment_id: att } } },
       });
     },
     /**

@@ -125,6 +125,15 @@ details.danger{padding:0 18px 12px;font-size:13px;color:var(--text-2)}details.da
 .switch{display:flex;gap:12px;align-items:flex-start;cursor:pointer}.switch input{appearance:none;-webkit-appearance:none;width:42px;height:24px;border-radius:99px;background:var(--border);position:relative;flex:none;padding:0;border:0;cursor:pointer;transition:background .15s;margin-top:1px}
 .switch input::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s;box-shadow:0 1px 2px rgba(0,0,0,.25)}
 .switch input:checked{background:var(--accent)}.switch input:checked::after{left:21px}.switch b{display:block}.switch span{color:var(--text-2);font-size:13px}
+.att-list{list-style:none;margin:6px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px;counter-reset:att}
+.att-item{position:relative;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--surface-2);display:flex;flex-direction:column;counter-increment:att}
+.att-item::before{content:counter(att);position:absolute;top:6px;left:6px;background:rgba(0,0,0,.6);color:#fff;font-size:11px;border-radius:6px;padding:1px 6px}
+.att-item img,.att-pdf{display:block;width:100%;aspect-ratio:3/4;object-fit:cover;background:var(--surface)}
+.att-pdf{display:flex;align-items:center;justify-content:center;color:var(--bad);font-weight:700;font-size:15px}
+.att-nm{font-size:12px;padding:4px 6px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att-btns{display:flex;gap:3px;padding:4px}.att-btns .ib{flex:1;justify-content:center;padding:3px 0;font-size:13px}
+.att-item:first-child [data-act=up],.att-item:last-child [data-act=down]{visibility:hidden}
+.att-empty{margin:6px 0 0}.att-add{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}.att-add select{width:auto;max-width:280px}
 .imgs{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px}.imgs label{position:relative;display:block;border:2px solid var(--border);border-radius:10px;overflow:hidden;cursor:pointer;background:var(--surface-2)}
 .imgs img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover}.imgs input{position:absolute;top:8px;left:8px;width:18px;height:18px;margin:0;accent-color:var(--accent)}
 .imgs label:has(input:checked){border-color:var(--accent)}.imgs label:has(input:not(:checked)) img{opacity:.45}.imgs .n{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.6);color:#fff;font-size:11px;border-radius:6px;padding:1px 6px}
@@ -157,7 +166,34 @@ document.addEventListener('DOMContentLoaded',function(){
  document.addEventListener('submit',function(e){if(e.defaultPrevented)return;var b=e.target.querySelector('button:not([type=button])');if(b){b.disabled=true;}});
  var ta=document.querySelector('.composer textarea');if(ta){ta.addEventListener('input',function(){ta.style.height='auto';ta.style.height=Math.min(ta.scrollHeight,160)+'px';});
   ta.addEventListener('keydown',function(e){if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();ta.form.requestSubmit();}});}
-});`;
+ document.querySelectorAll('.att').forEach(attInit);
+});
+function attInit(root){
+ var list=root.querySelector('.att-list'),field=root.dataset.field,max=+root.dataset.max,msg=root.querySelector('.att-msg'),emp=root.querySelector('.att-empty');
+ function refresh(){emp.hidden=list.children.length>0;}
+ function has(ref){return [].some.call(list.querySelectorAll('input'),function(i){return i.value===ref;});}
+ function add(ref,name,thumb){if(has(ref))return;if(list.children.length>=max){msg.textContent='Хамгийн ихдээ '+max+' хавсралт.';return;}
+  var li=document.createElement('li');li.className='att-item';
+  var inp=document.createElement('input');inp.type='hidden';inp.name=field;inp.value=ref;li.appendChild(inp);
+  if(thumb){var im=document.createElement('img');im.src=thumb;im.alt='';li.appendChild(im);}else{var p=document.createElement('span');p.className='att-pdf';p.textContent='PDF';li.appendChild(p);}
+  var nm=document.createElement('span');nm.className='att-nm';nm.textContent=name;nm.title=name;li.appendChild(nm);
+  var bs=document.createElement('span');bs.className='att-btns';
+  [['up','\u2190','Өмнө нь'],['down','\u2192','Дараа нь'],['rm','\u2715','Хасах']].forEach(function(b){var x=document.createElement('button');x.type='button';x.className='sec ib';x.dataset.act=b[0];x.textContent=b[1];x.setAttribute('aria-label',b[2]);bs.appendChild(x);});
+  li.appendChild(bs);list.appendChild(li);refresh();}
+ list.addEventListener('click',function(e){var b=e.target.closest('[data-act]');if(!b)return;var li=b.closest('li');msg.textContent='';
+  if(b.dataset.act==='rm')li.remove();else if(b.dataset.act==='up'&&li.previousElementSibling)list.insertBefore(li,li.previousElementSibling);else if(b.dataset.act==='down'&&li.nextElementSibling)list.insertBefore(li.nextElementSibling,li);refresh();});
+ var pick=root.querySelector('[data-pick]');pick.addEventListener('change',function(){var v=pick.value;
+  if(v==='*bizpro'){[].forEach.call(pick.querySelectorAll('option[value^="bizpro:"]'),function(o){add(o.value,o.dataset.name,o.dataset.thumb);});}
+  else if(v){var o=pick.selectedOptions[0];add(v,o.dataset.name,o.dataset.thumb);}pick.value='';});
+ var up=root.querySelector('[data-upload]');up.addEventListener('change',function(){var f=up.files[0];if(!f)return;msg.textContent='Оруулж байна…';
+  fetch('/admin/files',{method:'POST',credentials:'same-origin',headers:{'Content-Type':f.type||'application/octet-stream','X-File-Name':encodeURIComponent(f.name)},body:f})
+  .then(function(r){return r.json().catch(function(){return {error:r.status===413?'Файл хэт том байна.':'Оруулж чадсангүй ('+r.status+').'};});})
+  .then(function(j){up.value='';if(j.error){msg.textContent=j.error;return;}msg.textContent=j.existed?'Энэ файл санд байсан тул түүнийг нэмлээ.':'Оруулсан. Хадгалахаа мартуузай.';
+   var thumb=j.kind==='image'?'/admin/files/'+j.id:'';
+   document.querySelectorAll('[data-files]').forEach(function(g){if(!g.querySelector('option[value="file:'+j.id+'"]')){var o=document.createElement('option');o.value='file:'+j.id;o.dataset.name=j.name;o.dataset.thumb=thumb;o.textContent=j.name;g.appendChild(o);}});
+   add('file:'+j.id,j.name,thumb);})
+  .catch(function(){up.value='';msg.textContent='Оруулж чадсангүй.';});});
+}`;
 
 function head(title) {
   return `<!doctype html><html lang="mn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">

@@ -260,5 +260,24 @@ export function createPgStore(pool) {
       );
       return rows;
     },
+    // ---------- Uploaded attachments ----------
+    async addFile({ name, mime, kind, size, sha1, data, createdBy = null }) {
+      const same = await one(`SELECT id::int AS id FROM bot_files WHERE sha1=$1 LIMIT 1`, [sha1]);
+      if (same) return { id: same.id, existed: true };
+      return one(
+        `INSERT INTO bot_files (name, mime, kind, size, sha1, data, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id::int AS id`,
+        [name, mime, kind, size, sha1, data, createdBy],
+      );
+    },
+    async listFiles() {
+      const { rows } = await pool.query(`SELECT id::int AS id, name, mime, kind, size, created_by, created_at FROM bot_files ORDER BY id DESC`);
+      return rows;
+    },
+    async getFile(id) {
+      return one(`SELECT id::int AS id, name, mime, kind, size, sha1, data FROM bot_files WHERE id=$1`, [id]);
+    },
+    async deleteFile(id) {
+      return (await pool.query(`DELETE FROM bot_files WHERE id=$1`, [id])).rowCount === 1;
+    },
   };
 }

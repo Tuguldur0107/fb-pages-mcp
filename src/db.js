@@ -64,6 +64,18 @@ export async function migrate() {
       need        TEXT,
       created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    -- Files uploaded in /admin to send with automatic replies (kept here so they survive redeploys)
+    CREATE TABLE IF NOT EXISTS bot_files (
+      id          BIGSERIAL PRIMARY KEY,
+      name        TEXT NOT NULL,
+      mime        TEXT NOT NULL,
+      kind        TEXT NOT NULL,                  -- image | file
+      size        INT NOT NULL,
+      sha1        TEXT NOT NULL,
+      data        BYTEA NOT NULL,
+      created_by  TEXT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
     -- Dashboard staff accounts and what they did
     CREATE TABLE IF NOT EXISTS admin_users (
       id             BIGSERIAL PRIMARY KEY,

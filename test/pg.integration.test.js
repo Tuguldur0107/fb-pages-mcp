@@ -16,7 +16,7 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
   const { handleEvent } = await import('../src/bot/handler.js');
   const { brandForPage } = await import('../src/bot/brands.js');
   try {
-    await pool.query('DROP TABLE IF EXISTS bot_messages, bot_leads, bot_assets, bot_events, bot_settings, bot_comment_replies, admin_users, admin_audit, bot_conversations, jobs, pages CASCADE');
+    await pool.query('DROP TABLE IF EXISTS bot_messages, bot_leads, bot_assets, bot_events, bot_settings, bot_comment_replies, bot_files, admin_users, admin_audit, bot_conversations, jobs, pages CASCADE');
     await migrate();
     await migrate(); // idempotent
     const PAGE = '103941191433888';
@@ -95,6 +95,12 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
     assert.equal((await store.getUserForLogin('SUKHBAT')).password_hash, 'scrypt:a:b');
     assert.equal(await store.updateUser(u.id, { active: false }), true);
     assert.equal((await store.getUser(u.id)).active, false);
+    const f1 = await store.addFile({ name: 'a.pdf', mime: 'application/pdf', kind: 'file', size: 6, sha1: 'abc', data: Buffer.from('%PDF-1'), createdBy: 'Lil' });
+    assert.equal((await store.addFile({ name: 'b.pdf', mime: 'application/pdf', kind: 'file', size: 6, sha1: 'abc', data: Buffer.from('%PDF-1') })).existed, true);
+    assert.deepEqual(Buffer.from((await store.getFile(f1.id)).data), Buffer.from('%PDF-1'));
+    assert.equal((await store.listFiles())[0].data, undefined, 'the list does not carry the bytes');
+    assert.equal(await store.deleteFile(f1.id), true);
+    assert.ok(!(await store.getFile(f1.id)));
     const fr = await store.requestFbUser({ fbId: '9001', name: 'Дөлгөөн' });
     assert.ok(fr.id > 0);
     assert.equal(await store.requestFbUser({ fbId: '9001', name: 'Дөлгөөн' }), undefined, 'one request per Facebook account');
