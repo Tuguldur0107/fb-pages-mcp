@@ -69,14 +69,21 @@ export function createAdminRouter(deps) {
     `${COOKIE}=${value}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`);
 
   r.use(express.urlencoded({ extended: false, limit: '64kb' }));
-  r.use((req, res, next) => { res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'no-referrer'); next(); });
+  r.use((req, res, next) => { res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'same-origin'); next(); });
 
   // Same-origin check for every POST (CSRF defence on top of SameSite=Strict).
+  // Behind Railway's proxy the public host may only be in X-Forwarded-Host. "Origin: null" (sent
+  // under some referrer policies and privacy settings) says nothing, so the Referer is used then.
+  // Login itself needs the secret, so it is not blocked when the browser gives no usable origin.
   r.use((req, res, next) => {
     if (req.method !== 'POST') return next();
-    const src = req.get('origin') || req.get('referer') || '';
-    try { if (src && new URL(src).host !== req.get('host')) return res.status(403).send('Forbidden'); } catch { return res.status(403).send('Forbidden'); }
-    return next();
+    const hosts = new Set([req.get('host'), ...String(req.get('x-forwarded-host') || '').split(',')].map((h) => (h || '').trim().toLowerCase()).filter(Boolean));
+    const origin = req.get('origin');
+    const src = origin && origin !== 'null' ? origin : (req.get('referer') || '');
+    if (!src) return req.path === '/admin/login' || !origin ? next() : res.status(403).send('Forbidden');
+    let host;
+    try { host = new URL(src).host.toLowerCase(); } catch { return res.status(403).send('Forbidden'); }
+    return hosts.has(host) ? next() : res.status(403).send('Forbidden');
   });
 
   r.get('/admin/login', (req, res) => res.send(layout('Нэвтрэх', `<div class="card" style="max-width:380px;margin:60px auto">

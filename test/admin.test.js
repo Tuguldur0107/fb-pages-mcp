@@ -90,3 +90,24 @@ test('admin actions: reply pauses the bot, cross-site POST is refused, CSV is sa
     assert.ok(pages.includes('Өөр апп 999'));
   } finally { t.server.close(); }
 });
+
+test('admin origin check: Origin null on login, the proxied public host, and a bad origin', async () => {
+  const t = await start();
+  const raw = (path, headers, body = {}) => fetch(t.base + path, {
+    method: 'POST', redirect: 'manual',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers },
+    body: new URLSearchParams(body).toString(),
+  });
+  try {
+    const login = await raw('/admin/login', { origin: 'null' }, { secret: 's3cret' });
+    assert.equal(login.status, 303, 'login works when the browser sends Origin: null');
+    const sess = login.headers.get('set-cookie').split(';')[0];
+    assert.equal((await raw('/admin/c/1/resume', { origin: 'null', cookie: sess })).status, 403, 'Origin null with no Referer is refused after login');
+    const viaReferer = await raw('/admin/c/1/resume', { origin: 'null', referer: `${t.base}/admin/c/1`, cookie: sess });
+    assert.equal(viaReferer.status, 303, 'Origin null falls back to a same-site Referer');
+    const proxied = await raw('/admin/c/1/resume', { origin: 'https://public.example', 'x-forwarded-host': 'public.example', cookie: sess });
+    assert.equal(proxied.status, 303, 'the public host from the proxy is accepted');
+    assert.equal((await raw('/admin/c/1/resume', { origin: 'https://evil.example', 'x-forwarded-host': 'public.example', cookie: sess })).status, 403);
+    assert.equal((await t.get('/admin/login')).headers.get('referrer-policy'), 'same-origin');
+  } finally { t.server.close(); }
+});
