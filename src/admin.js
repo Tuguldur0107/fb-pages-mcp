@@ -42,7 +42,7 @@ function lastDays(n, tzMin) {
  *         fbLogin: { appId, graphVersion, exchange(code, redirectUri), me(token) } | null, publicBase }
  */
 export function createAdminRouter(deps) {
-  const { secret, sessionKey, store, messenger, actions, settings, notify, listPages, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0, fbLogin = null, publicBase = '' } = deps;
+  const { secret, sessionKey, store, messenger, actions, settings, notify, listPages, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0, fbLogin = null, publicBase = '', appHooks = null } = deps;
   const brandOf = deps.brandForPage || brandForPage;
   const r = express.Router();
   const t = (x) => fmtTime(x, tzOffsetMinutes);
@@ -520,6 +520,12 @@ export function createAdminRouter(deps) {
       return { p, ok: !!ours?.fields?.includes('feed'), error: d.error || d.subscribed_apps_error };
     }));
     const lib = await fileLib();
+    // The app's side of the comment webhook (Meta app → Webhooks → Page → feed).
+    const app = appHooks ? await appHooks.list().then((subs) => subs.find((s) => s.object === 'page') || { fields: [] }).catch((e) => ({ error: e.message })) : null;
+    const appLine = !app ? '' : app.error ? `<div class="muted">Meta апп: ${esc(app.error)}</div>`
+      : `<div class="row" style="gap:8px;flex-wrap:wrap"><span class="muted">Meta апп (Page webhook):</span> ${app.fields.includes('feed') ? '<span class="pill good">коммент (feed) холбогдсон</span>' : '<span class="pill bad">коммент (feed) холбогдоогүй</span>'}
+         <span class="muted">${esc(app.fields.join(', ') || 'талбар алга')}</span>
+         ${app.fields.includes('feed') ? '' : '<button class="sec" form="appfeed">Meta аппад холбох</button>'}</div>`;
     await page(res, 'Автомат хариулт', `${flash(req.query)}<form method="post" action="/admin/auto" class="stack">
       <div class="card stack"><h3>Шинэ чат</h3>
         <label class="switch"><input type="checkbox" name="firstMessage"${cfg.firstMessage ? ' checked' : ''}><div><b>Анхны мессежид хавсралтуудыг явуулах</b>
@@ -535,8 +541,10 @@ export function createAdminRouter(deps) {
         <label class="field" style="max-width:320px"><span>Товчны бичиг</span><input name="commentButton" maxlength="20" value="${esc(cfg.commentButton)}"><small>20 тэмдэгт хүртэл</small></label>
         <div class="field"><span>Товч дарахад очих хавсралтууд</span>${attEditor('att_comment', cfg.commentAttachments, lib)}</div>
         <div class="note"><b>Анхаар:</b> Business Suite-ийн "Comment to message" автомат хариу (мэдээлэл, DEMO, +, 1) асаалттай бол тэр түлхүүр үгтэй комментод хүн хоёр мессеж авна. Аль нэгийг нь унтраана уу.</div>
-        <div class="muted">${feedState.map((f) => `${esc(f.p.name)}: ${f.error ? esc(f.error) : f.ok ? '<span class="pill good">коммент холбогдсон</span>' : '<span class="pill human">коммент холбогдоогүй, хадгалахад холбоно</span>'}`).join(' · ') || 'Chipmo пэйж холбогдоогүй'}</div></div>
+        <div class="muted">${feedState.map((f) => `${esc(f.p.name)}: ${f.error ? esc(f.error) : f.ok ? '<span class="pill good">коммент холбогдсон</span>' : '<span class="pill human">коммент холбогдоогүй, хадгалахад холбоно</span>'}`).join(' · ') || 'Chipmo пэйж холбогдоогүй'}</div>
+        ${appLine}</div>
       <div class="row"><button>${icon.check}<span>Хадгалах</span></button></div></form>
+      <form id="appfeed" method="post" action="/admin/auto/app-feed" hidden></form>
       ${libraryCard(lib)}
       ${notifyCard(await (notify?.diagnose?.() ?? Promise.resolve({ configured: false })), notify?.lastResult?.())}`,
     { active: 'auto', sub: 'Хавсралтууд (зураг, PDF), коммент дээрх Messenger хариулт, Telegram мэдэгдэл' });
@@ -574,8 +582,32 @@ export function createAdminRouter(deps) {
       for (const p of pages) { try { await messenger.subscribePage(p.id, { feed: true }); } catch (e) { failed.push(`${p.name}: ${e.message}`); } }
       if (failed.length) return back(res, '/admin/auto', 'err', `Хадгаллаа, гэхдээ коммент холбож чадсангүй: ${failed.join('; ')}`);
       msg = 'Хадгаллаа. Chipmo пэйжүүдийг коммент хүлээн авахаар холболоо.';
+      const r2 = await ensureAppFeed(req);
+      if (r2.error) return back(res, '/admin/auto', 'err', `Хадгаллаа, пэйжүүдийг холболоо, гэхдээ Meta аппад коммент (feed) холбож чадсангүй: ${r2.error}`);
+      if (r2.added) msg += ' Meta аппад коммент (feed)-ийг нэмлээ.';
     }
     return back(res, '/admin/auto', 'ok', msg);
+  }));
+
+  // Adds "feed" to the app's Page webhook fields when it is missing (keeps the existing fields and callback).
+  const ensureAppFeed = async (req) => {
+    if (!appHooks) return {};
+    try {
+      const cur = (await appHooks.list()).find((s) => s.object === 'page');
+      if (cur?.fields?.includes('feed')) return {};
+      const out = await appHooks.addFeed(`${baseOf(req)}/webhooks/messenger`);
+      await log(req, 'app_feed_subscribe', null, out.fields.join(','));
+      return { added: true };
+    } catch (e) {
+      console.error('[admin] app feed subscribe failed:', e.message);
+      return { error: e.message };
+    }
+  };
+  r.post('/admin/auto/app-feed', wrap(async (req, res) => {
+    if (!appHooks) return back(res, '/admin/auto', 'err', 'FB_APP_ID, FB_APP_SECRET эсвэл MESSENGER_VERIFY_TOKEN тохируулаагүй байна.');
+    const r2 = await ensureAppFeed(req);
+    if (r2.error) return back(res, '/admin/auto', 'err', `Meta аппад холбож чадсангүй: ${r2.error}`);
+    return back(res, '/admin/auto', 'ok', r2.added ? 'Meta аппад коммент (feed)-ийг холболоо. Шинэ коммент бичиж шалгаарай.' : 'Аль хэдийн холбогдсон байна.');
   }));
 
 
@@ -654,7 +686,7 @@ export function createAdminRouter(deps) {
   const ACTION_LABEL = {
     login: 'Нэвтэрсэн', logout: 'Гарсан', reply: 'Хариу бичсэн', pause: 'Ботыг зогсоосон', resume: 'Ботыг үргэлжлүүлсэн', delete_customer_data: 'Харилцагчийн өгөгдөл устгасан',
     lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
-    take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', file_upload: 'Файл оруулсан', file_delete: 'Файл устгасан', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
+    take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', app_feed_subscribe: 'Meta аппад коммент холбосон', file_upload: 'Файл оруулсан', file_delete: 'Файл устгасан', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
     fb_request: 'Facebook-ээр нэвтрэх хүсэлт илгээсэн', user_approve: 'Нэвтрэх хүсэлт баталсан', user_reject: 'Нэвтрэх хүсэлт татгалзсан',
   };
   r.get('/admin/audit', wrap(async (req, res) => {

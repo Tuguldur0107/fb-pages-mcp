@@ -76,6 +76,20 @@ export async function longLivedUserToken(shortToken) {
   return handle(await fetch(`${GRAPH()}/oauth/access_token?${qs}`));
 }
 
+// App-level webhook subscriptions. They use the app access token ("app id|app secret"), built here on the
+// server and never logged or shown. A Page must be subscribed on both sides (app and Page) for an event to arrive.
+const appToken = () => `${config.fbAppId}|${config.fbAppSecret}`;
+export async function appSubscriptions() {
+  const r = await handle(await fetch(`${GRAPH()}/${config.fbAppId}/subscriptions?${toForm({ access_token: appToken() })}`));
+  return (r.data || []).map((s) => ({ object: s.object, callbackUrl: s.callback_url, active: !!s.active, fields: (s.fields || []).map((f) => f.name) }));
+}
+export async function subscribeAppPage({ callbackUrl, verifyToken, fields }) {
+  return handle(await fetch(`${GRAPH()}/${config.fbAppId}/subscriptions`, {
+    method: 'POST',
+    body: toForm({ object: 'page', callback_url: callbackUrl, verify_token: verifyToken, fields: fields.join(','), include_values: 'true', access_token: appToken() }),
+  }));
+}
+
 // The signed-in person's Facebook id and name (Facebook login to /admin; public_profile only).
 export async function fetchMe(userToken) {
   return gget('me', userToken, { fields: 'id,name' });
