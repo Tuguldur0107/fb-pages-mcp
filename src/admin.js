@@ -32,7 +32,7 @@ function lastDays(n, tzMin) {
  * deps: { secret, sessionKey, store, messenger, actions, listPages, appId, tzOffsetMinutes, dailyCostUsd }
  */
 export function createAdminRouter(deps) {
-  const { secret, sessionKey, store, messenger, actions, settings, listPages, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0 } = deps;
+  const { secret, sessionKey, store, messenger, actions, settings, notify, listPages, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0 } = deps;
   const brandOf = deps.brandForPage || brandForPage;
   const r = express.Router();
   const t = (x) => fmtTime(x, tzOffsetMinutes);
@@ -352,8 +352,24 @@ export function createAdminRouter(deps) {
         <label class="field" style="max-width:320px"><span>Товчны бичиг</span><input name="commentButton" maxlength="20" value="${esc(cfg.commentButton)}"><small>20 тэмдэгт хүртэл</small></label>
         <div class="note"><b>Анхаар:</b> Business Suite-ийн "Comment to message" автомат хариу (мэдээлэл, DEMO, +, 1) асаалттай бол тэр түлхүүр үгтэй комментод хүн хоёр мессеж авна. Аль нэгийг нь унтраана уу.</div>
         <div class="muted">${feedState.map((f) => `${esc(f.p.name)}: ${f.error ? esc(f.error) : f.ok ? '<span class="pill good">коммент холбогдсон</span>' : '<span class="pill human">коммент холбогдоогүй, хадгалахад холбоно</span>'}`).join(' · ') || 'Chipmo пэйж холбогдоогүй'}</div></div>
-      <div class="row"><button>${icon.check}<span>Хадгалах</span></button></div></form>`,
-    { active: 'auto', sub: 'Үнийн саналын зургууд, коммент дээрх Messenger хариулт' });
+      <div class="row"><button>${icon.check}<span>Хадгалах</span></button></div></form>
+      ${notifyCard(await (notify?.diagnose?.() ?? Promise.resolve({ configured: false })), notify?.lastResult?.())}`,
+    { active: 'auto', sub: 'Үнийн саналын зургууд, коммент дээрх Messenger хариулт, Telegram мэдэгдэл' });
+  }));
+
+  const notifyCard = (d, last) => `<div class="card stack" style="margin-top:16px"><h3 class="row"><span class="grow">Telegram мэдэгдэл</span>${d.chat ? '<span class="pill good">Ажиллаж байна</span>' : '<span class="pill bad">Ажиллахгүй байна</span>'}</h3>
+    <p class="muted" style="margin:0">Шинэ лид, ажилтанд шилжсэн чат, AI хязгаарын үед групп руу мэдэгдэл явуулна.</p>
+    <div class="tbl"><table><tr><td class="muted" style="width:140px">Бот</td><td>${esc(d.bot || '—')}</td></tr>
+      <tr><td class="muted">Групп</td><td>${d.chat ? `${esc(d.chat.title)} <span class="muted">${esc(d.chat.type)} · ${esc(d.chatId)}</span>` : esc(d.chatId || '—')}</td></tr>
+      ${d.error ? `<tr><td class="muted">Алдаа</td><td style="color:var(--bad)">${esc(d.error)}</td></tr>` : ''}
+      ${last ? `<tr><td class="muted">Сүүлийн мэдэгдэл</td><td>${last.ok ? 'амжилттай' : `<span style="color:var(--bad)">${esc(last.error || 'алдаа')}</span>`} <span class="muted">${esc(rel(last.at))}</span></td></tr>` : ''}</table></div>
+    ${d.hint ? `<div class="note">${esc(d.hint)}</div>` : ''}
+    <form method="post" action="/admin/notify/test"><button class="sec">Тест мессеж илгээх</button></form></div>`;
+
+  r.post('/admin/notify/test', wrap(async (req, res) => {
+    if (!notify) return back(res, '/admin/auto', 'err', 'Telegram тохируулаагүй байна.');
+    const ok = await notify.send('✅ Chipmo бот: Telegram мэдэгдэл ажиллаж байна (самбараас тест).');
+    return back(res, '/admin/auto', ok ? 'ok' : 'err', ok ? 'Тест мессеж групп руу явлаа.' : `Илгээж чадсангүй: ${notify.lastResult?.()?.error || 'тохиргоог шалгана уу'}`);
   }));
 
   r.post('/admin/auto', wrap(async (req, res) => {

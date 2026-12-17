@@ -48,7 +48,7 @@ function fakes() {
 async function start() {
   const f = fakes();
   const app = express();
-  app.use(createAdminRouter({ secret: 's3cret', sessionKey: Buffer.alloc(32, 7), ...f, settings: createSettings({ store: f.store, env: {} }), brandForPage: (id) => (id === 'P1' ? { priceOffer: true } : null), listPages: async () => [{ id: 'P1', name: 'Chipmo' }], appId: '111' }));
+  app.use(createAdminRouter({ secret: 's3cret', sessionKey: Buffer.alloc(32, 7), ...f, settings: createSettings({ store: f.store, env: {} }), notify: { async diagnose() { return { bot: '@ChipmoBot', chatId: '-55', error: 'Bad Request: chat not found', hint: 'нэмэгдээгүй <x>' }; }, lastResult: () => null, async send() { return false; } }, brandForPage: (id) => (id === 'P1' ? { priceOffer: true } : null), listPages: async () => [{ id: 'P1', name: 'Chipmo' }], appId: '111' }));
   const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   const post = (path, body, cookie, origin = base) => fetch(base + path, {
@@ -153,6 +153,8 @@ test('admin auto replies: shows the settings, saves them and subscribes the page
     const sess = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
     const html = await (await t.get('/admin/auto', sess)).text();
     assert.ok(html.includes('chipmo-une-sanal-11.png') && html.includes('Comment to message'));
+    assert.ok(html.includes('@ChipmoBot') && html.includes('chat not found') && html.includes('нэмэгдээгүй &lt;x&gt;'), 'Telegram diagnosis shown and escaped');
+    assert.match((await t.post('/admin/notify/test', {}, sess)).headers.get('location'), /err=/);
     const body = new URLSearchParams([['firstMessage', 'on'], ['comments', 'on'], ['images', '1'], ['images', '4'], ['frequencyDays', '3'], ['keywords', 'үнэ, <b>'], ['commentText', 'Сайн уу'], ['commentButton', 'Үнэ']]);
     const r = await fetch(`${t.base}/admin/auto`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: t.base, cookie: sess }, body: body.toString() });
     assert.match(r.headers.get('location'), /^\/admin\/auto\?ok=/);
