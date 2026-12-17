@@ -39,14 +39,18 @@ export const icon = {
   inbox: I('<path d="M3.5 13.5 6 5.5h12l2.5 8v5h-17z"/><path d="M3.5 13.5h5l1.5 2.5h4l1.5-2.5h5"/>'),
 };
 
+// [key, href, label, icon, ownerOnly]
 const NAV = [
   ['overview', '/admin', 'Тойм', icon.home],
   ['chats', '/admin/conversations', 'Чатууд', icon.chat],
   ['leads', '/admin/leads', 'Лидүүд', icon.leads],
   ['questions', '/admin/questions', 'Асуултууд', icon.help],
-  ['auto', '/admin/auto', 'Автомат', icon.bolt],
-  ['pages', '/admin/pages', 'Пэйжүүд', icon.pages],
+  ['auto', '/admin/auto', 'Автомат', icon.bolt, true],
+  ['pages', '/admin/pages', 'Пэйжүүд', icon.pages, true],
+  ['users', '/admin/users', 'Ажилтнууд', icon.leads, true],
+  ['audit', '/admin/audit', 'Бүртгэл', icon.check, true],
 ];
+const TABS = ['overview', 'chats', 'leads', 'questions'];
 
 const CSS = `
 :root{color-scheme:light;--bg:#f4f5f7;--surface:#fff;--surface-2:#f0f2f5;--border:#e3e6ea;--text:#16181d;--text-2:#5b6270;--accent:#2563eb;--accent-ink:#fff;--accent-soft:#e8efff;
@@ -65,7 +69,8 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .nav a{display:flex;gap:11px;align-items:center;padding:9px 10px;border-radius:8px;color:var(--text-2);font-weight:500;margin-bottom:2px}
 .nav a:hover{background:var(--surface-2);color:var(--text);text-decoration:none}.nav a.on{background:var(--accent-soft);color:var(--accent)}
 .nav .count{margin-left:auto;background:var(--bad);color:#fff;border-radius:10px;font-size:11px;padding:0 7px;line-height:18px}
-.side .foot{margin-top:auto;display:flex;gap:6px}
+.side>.nav{flex:1;overflow:auto}.side .me{padding:10px 8px;border-top:1px solid var(--border);font-size:13px;margin-bottom:8px}.side .me b{display:block}.side .me span{color:var(--text-2);font-size:12px}
+.side .foot{display:flex;gap:6px}
 .iconbtn{background:transparent;border:1px solid var(--border);color:var(--text-2);border-radius:8px;padding:7px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:13px}
 .iconbtn:hover{color:var(--text);background:var(--surface-2)}
 .content{min-width:0;display:flex;flex-direction:column}
@@ -159,14 +164,18 @@ function head(title) {
 <meta name="theme-color" content="#2563eb"><title>${esc(title)} · Chipmo бот</title><style>${CSS}</style><script>${JS}</script></head>`;
 }
 
-/** Full page with the sidebar (desktop) and bottom tabs (phone). opts: { active, sub, actions, badges } */
-export function layout(title, body, { active = '', sub = '', actions = '', badges = {} } = {}) {
-  const nav = NAV.map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span>${badges[k] ? `<span class="count">${esc(badges[k])}</span>` : ''}</a>`).join('');
-  const tabs = NAV.map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span></a>`).join('');
+/** Full page with the sidebar (desktop) and bottom tabs (phone). opts: { active, sub, actions, badges, user, menuPage } */
+export function layout(title, body, { active = '', sub = '', actions = '', badges = {}, user = null, menuPage = false } = {}) {
+  const items = NAV.filter(([, , , , ownerOnly]) => !ownerOnly || user?.role === 'owner');
+  const nav = items.map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span>${badges[k] ? `<span class="count">${esc(badges[k])}</span>` : ''}</a>`).join('');
+  const tabs = items.filter(([k]) => TABS.includes(k)).map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span></a>`).join('')
+    + `<a href="/admin/menu" class="${active === 'menu' || !TABS.includes(active) ? 'on' : ''}">${icon.pages}<span>Цэс</span></a>`;
+  if (menuPage) body = `<div class="card nav" style="padding:8px">${nav}</div>`;
+  const who = user ? `<div class="me"><b>${esc(user.name)}</b><span>${user.role === 'owner' ? 'Эзэмшигч' : 'Ажилтан'}</span></div>` : '';
   return `${head(title)}<body><div class="app">
 <aside class="side"><div class="brand"><div class="logo">C</div><div><b>Chipmo</b><span>Messenger бот</span></div></div>
 <nav class="nav">${nav}</nav>
-<div class="foot"><button type="button" class="iconbtn" data-theme-toggle title="Өнгө солих">${icon.moon}</button>
+${who}<div class="foot"><button type="button" class="iconbtn" data-theme-toggle title="Өнгө солих">${icon.moon}</button>
 <form class="inline" method="post" action="/admin/logout"><button class="iconbtn" title="Гарах">${icon.out}<span>Гарах</span></button></form></div></aside>
 <div class="content"><div class="top"><div><h1>${esc(title)}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
 <div class="act">${actions}<button type="button" class="iconbtn only-m" data-theme-toggle title="Өнгө солих">${icon.moon}</button></div></div>

@@ -9,6 +9,7 @@ import { brandForPage } from './bot/brands.js';
 import { LEAD_STATUSES, LEAD_STATUS_KEYS, responseStats, minutesLabel, mnt } from './bot/metrics.js';
 import { PRICE_IMAGE_COUNT, ICE_ANSWER_DRAFTS, getIceAnswers, saveIceAnswers } from './bot/settings.js';
 import { esc, fmtTime, ago, icon, layout, bare, flash, empty, kpi, avatar, barChart, legend } from './admin/ui.js';
+import { hashPassword, verifyPassword, passwordProblem, createLoginLimiter } from './admin/auth.js';
 
 export { barChart } from './admin/ui.js';
 
@@ -42,17 +43,33 @@ export function createAdminRouter(deps) {
     return new Date(d.getTime() - tzOffsetMinutes * 60_000 - offsetDays * DAY);
   };
 
+  const wrap = (fn) => async (req, res) => {
+    try { await fn(req, res); } catch (e) {
+      console.error('[admin]', e.message);
+      res.status(500).send(layout('Алдаа', `<div class="flash err">${esc(e.message)}</div>`));
+    }
+  };
+  const back = (res, url, kind, msg) => res.redirect(303, `${url}${url.includes('?') ? '&' : '?'}${kind}=${encodeURIComponent(msg)}`);
+
+  // Session cookie: "<expiry>.<user id>.<signature>". User 0 is the owner who logs in with MCP_SECRET.
   const sign = (payload) => crypto.createHmac('sha256', sessionKey).update(`admin:${payload}`).digest('base64url');
-  const makeSession = () => { const exp = String(Date.now() + SESSION_HOURS * 3600_000); return `${exp}.${sign(exp)}`; };
-  const validSession = (v) => {
-    const [exp, sig] = String(v || '').split('.');
-    if (!exp || !sig) return false;
-    const want = Buffer.from(sign(exp)); const got = Buffer.from(sig);
-    return want.length === got.length && crypto.timingSafeEqual(want, got) && Number(exp) > Date.now();
+  const makeSession = (uid) => { const p = `${Date.now() + SESSION_HOURS * 3600_000}.${uid}`; return `${p}.${sign(p)}`; };
+  const readSession = (v) => {
+    const [exp, uid, sig] = String(v || '').split('.');
+    if (!exp || !uid || !sig || !/^\d+$/.test(uid)) return null;
+    const want = Buffer.from(sign(`${exp}.${uid}`)); const got = Buffer.from(sig);
+    if (want.length !== got.length || !crypto.timingSafeEqual(want, got) || Number(exp) <= Date.now()) return null;
+    return Number(uid);
   };
   const cookieOf = (req) => (req.headers.cookie || '').split(';').map((c) => c.trim()).find((c) => c.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
   const setCookie = (res, value, maxAge) => res.setHeader('Set-Cookie',
     `${COOKIE}=${value}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`);
+  const OWNER = { id: 0, name: 'Эзэмшигч', username: '', role: 'owner' };
+  const limiter = createLoginLimiter();
+  const log = async (req, action, target = null, detail = null) => {
+    try { await store.audit({ userId: req.user?.id ?? null, userName: req.user?.name || '?', action, target: target === null ? null : String(target), detail: detail === null ? null : String(detail).slice(0, 500) }); }
+    catch (e) { console.error('[admin] audit failed', e.message); }
+  };
 
   r.use(express.urlencoded({ extended: false, limit: '64kb' }));
   r.use((req, res, next) => { res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'same-origin'); next(); });
@@ -60,7 +77,7 @@ export function createAdminRouter(deps) {
   // Same-origin check for every POST (CSRF defence on top of SameSite=Strict).
   // Behind Railway's proxy the public host may only be in X-Forwarded-Host. "Origin: null" (sent
   // under some referrer policies and privacy settings) says nothing, so the Referer is used then.
-  // Login itself needs the secret, so it is not blocked when the browser gives no usable origin.
+  // Login itself needs a password, so it is not blocked when the browser gives no usable origin.
   r.use((req, res, next) => {
     if (req.method !== 'POST') return next();
     const hosts = new Set([req.get('host'), ...String(req.get('x-forwarded-host') || '').split(',')].map((h) => (h || '').trim().toLowerCase()).filter(Boolean));
@@ -74,39 +91,61 @@ export function createAdminRouter(deps) {
 
   r.get('/admin/login', (req, res) => res.send(bare('Нэвтрэх', `<div class="login"><div class="card">
     <div class="brand" style="padding:0 0 18px"><div class="logo">C</div><div><b>Chipmo</b><span>Messenger ботын удирдлага</span></div></div>
-    ${req.query.err ? '<div class="flash err">Нууц үг буруу байна.</div>' : ''}
-    <form method="post" action="/admin/login" class="stack"><label class="muted" for="s">Нууц үг (MCP_SECRET)</label>
-    <input id="s" type="password" name="secret" autocomplete="current-password" required autofocus>
+    ${req.query.err === 'locked' ? '<div class="flash err">Олон удаа буруу оролдлоо. 15 минутын дараа дахин оролдоно уу.</div>' : req.query.err ? '<div class="flash err">Нэвтрэх нэр эсвэл нууц үг буруу байна.</div>' : ''}
+    <form method="post" action="/admin/login" class="stack">
+    <label class="field"><span>Нэвтрэх нэр</span><input name="username" autocomplete="username" autocapitalize="none" autofocus><small>Эзэмшигч MCP_SECRET-ээр нэвтрэхдээ хоосон орхино.</small></label>
+    <label class="field"><span>Нууц үг</span><input type="password" name="secret" autocomplete="current-password" required></label>
     <button style="width:100%;justify-content:center">Нэвтрэх</button></form></div></div>`)));
 
-  r.post('/admin/login', (req, res) => {
-    const ok = secret && crypto.timingSafeEqual(
-      crypto.createHash('sha256').update(String(req.body.secret || '')).digest(),
-      crypto.createHash('sha256').update(String(secret)).digest(),
-    );
-    if (!ok) return res.redirect(303, '/admin/login?err=1');
-    setCookie(res, makeSession(), SESSION_HOURS * 3600);
+  r.post('/admin/login', wrap(async (req, res) => {
+    const key = req.ip || 'x';
+    if (limiter.blocked(key)) return res.redirect(303, '/admin/login?err=locked');
+    const username = String(req.body.username || '').trim();
+    const password = String(req.body.secret || '');
+    let user = null;
+    if (!username) {
+      const ok = secret && crypto.timingSafeEqual(crypto.createHash('sha256').update(password).digest(), crypto.createHash('sha256').update(String(secret)).digest());
+      if (ok) user = OWNER;
+    } else {
+      const u = await store.getUserForLogin(username);
+      if (u?.active && verifyPassword(password, u.password_hash)) { user = u; await store.touchLogin(u.id); }
+    }
+    if (!user) { limiter.fail(key); return res.redirect(303, '/admin/login?err=1'); }
+    limiter.reset(key);
+    req.user = user;
+    await log(req, 'login');
+    setCookie(res, makeSession(user.id), SESSION_HOURS * 3600);
     return res.redirect(303, '/admin');
+  }));
+
+  // Every other /admin page needs a session of an active account.
+  r.use('/admin', async (req, res, next) => {
+    const uid = readSession(cookieOf(req));
+    if (uid === null) return res.redirect(303, '/admin/login');
+    if (uid === 0) req.user = OWNER;
+    else {
+      const u = await store.getUser(uid).catch(() => null);
+      if (!u || !u.active) { setCookie(res, '', 0); return res.redirect(303, '/admin/login'); }
+      req.user = u;
+    }
+    res.locals.user = req.user;
+    return next();
   });
 
-  r.use('/admin', (req, res, next) => (validSession(cookieOf(req)) ? next() : res.redirect(303, '/admin/login')));
+  // Owner-only areas: settings, pages, accounts, the audit log, deleting customer data.
+  const ownerOnly = (req, res, next) => (req.user?.role === 'owner' ? next()
+    : res.status(403).send(layout('Эрх хүрэлцэхгүй', `<div class="card">${empty(icon.help, 'Энэ хэсэг зөвхөн эзэмшигчид', 'Эрх хэрэгтэй бол эзэмшигчээс асууна уу.')}</div>`, { user: req.user })));
+  for (const path of ['/admin/auto', '/admin/pages', '/admin/users', '/admin/audit', '/admin/notify']) r.use(path, ownerOnly);
+  r.use('/admin/c/:id/delete', ownerOnly);
 
-  r.post('/admin/logout', (req, res) => { setCookie(res, '', 0); res.redirect(303, '/admin/login'); });
-
-  const wrap = (fn) => async (req, res) => {
-    try { await fn(req, res); } catch (e) {
-      console.error('[admin]', e.message);
-      res.status(500).send(layout('Алдаа', `<div class="flash err">${esc(e.message)}</div>`));
-    }
-  };
-  const back = (res, url, kind, msg) => res.redirect(303, `${url}${url.includes('?') ? '&' : '?'}${kind}=${encodeURIComponent(msg)}`);
+  r.post('/admin/logout', async (req, res) => { await log(req, 'logout'); setCookie(res, '', 0); res.redirect(303, '/admin/login'); });
 
   // Sidebar counters: chats waiting for staff and open questions.
   const badges = async () => {
     const [today, open] = await Promise.all([store.stats(dayStart()), store.listEvents({ kinds: ['unknown', 'handoff'], resolved: false, limit: 100 })]);
     return { chats: today.human_conversations || '', questions: open.length ? (open.length >= 100 ? '99+' : open.length) : '' };
   };
-  const page = async (res, title, body, opts = {}) => res.send(layout(title, body, { ...opts, badges: await badges() }));
+  const page = async (res, title, body, opts = {}) => res.send(layout(title, body, { ...opts, user: res.locals.user, badges: await badges() }));
 
   const statusPill = (c) => (c.status === 'human'
     ? `<span class="pill human">Ажилтан${c.paused_until ? ` · ${esc(t(c.paused_until).slice(11))} хүртэл` : ''}</span>`
@@ -216,11 +255,11 @@ export function createAdminRouter(deps) {
     ? `<form class="inline" method="post" action="/admin/c/${selId}/resume"><button><span class="hide-m">Ботыг үргэлжлүүлэх</span><span class="only-m">Бот асаах</span></button></form>`
     : `<form class="inline" method="post" action="/admin/c/${selId}/pause"><button class="sec"><span class="hide-m">Ботыг 24 цаг зогсоох</span><span class="only-m">Бот зогсоох</span></button></form>`}</div></div>
         ${myLeads.length ? `<div class="leadbar"><b>Лид:</b> ${myLeads.map((l) => `${esc(l.name || '-')} · ${esc(l.phone || '-')} · ${esc(l.company || '-')} · ${esc(l.need || '')} <span class="muted">${esc(t(l.created_at))}</span>`).join('<br>')}</div>` : ''}
-        <div class="msgs">${msgs.map((m) => `<div class="msg ${esc(m.role)}"><span class="meta">${esc(ROLE[m.role] || m.role)} · ${esc(t(m.created_at))}</span>${esc(m.text)}</div>`).join('') || empty(icon.chat, 'Мессеж алга')}</div>
+        <div class="msgs">${msgs.map((m) => `<div class="msg ${esc(m.role)}"><span class="meta">${esc(ROLE[m.role] || m.role)}${m.author ? ` · ${esc(m.author)}` : ''} · ${esc(t(m.created_at))}</span>${esc(m.text)}</div>`).join('') || empty(icon.chat, 'Мессеж алга')}</div>
         <form class="composer" method="post" action="/admin/c/${selId}/reply"><textarea name="text" rows="1" maxlength="2000" required placeholder="Пэйжийн нэрээр хариу бичих…" title="⌘/Ctrl + Enter дарж илгээнэ"></textarea><button aria-label="Илгээх">${icon.send}<span class="hide-m">Илгээх</span></button></form>
         <details class="danger"><summary>Илгээсний дараа бот 24 цаг зогсоно. Харилцагч сүүлийн 24 цагт бичсэн байх ёстой. · Бусад үйлдэл</summary>
-          <form method="post" action="/admin/c/${selId}/delete" onsubmit="return confirm('Энэ харилцагчийн бүх мессеж, лидийг бүрмөсөн устгах уу? Буцаах боломжгүй.')" class="row" style="margin-top:6px">
-          <button class="danger">Харилцагчийн өгөгдлийг устгах</button><span>Зөвхөн харилцагч устгуулахыг хүссэн үед.</span></form></details></div>`;
+          ${req.user?.role !== 'owner' ? '<span>Харилцагчийн өгөгдлийг зөвхөн эзэмшигч устгана.</span>' : `<form method="post" action="/admin/c/${selId}/delete" onsubmit="return confirm('Энэ харилцагчийн бүх мессеж, лидийг бүрмөсөн устгах уу? Буцаах боломжгүй.')" class="row" style="margin-top:6px">
+          <button class="danger">Харилцагчийн өгөгдлийг устгах</button><span>Зөвхөн харилцагч устгуулахыг хүссэн үед.</span></form>`}</details></div>`;
     }
     await page(res, title, `${flash(req.query)}<div class="inbox${selId ? ' has-conv' : ''}">${listPane}${convPane}</div>`,
       { active: 'chats', sub: selId ? '' : `${rows.length} чат` });
@@ -235,22 +274,26 @@ export function createAdminRouter(deps) {
 
   r.post('/admin/c/:id/pause', wrap(async (req, res) => {
     const until = await actions.pause(Number(req.params.id));
+    await log(req, 'pause', `chat ${Number(req.params.id)}`);
     back(res, `/admin/c/${Number(req.params.id)}`, 'ok', `Бот ${t(until)} хүртэл зогслоо.`);
   }));
   r.post('/admin/c/:id/resume', wrap(async (req, res) => {
     await actions.resume(Number(req.params.id));
+    await log(req, 'resume', `chat ${Number(req.params.id)}`);
     back(res, `/admin/c/${Number(req.params.id)}`, 'ok', 'Бот дахин хариулна.');
   }));
   r.post('/admin/c/:id/reply', wrap(async (req, res) => {
     const id = Number(req.params.id);
     const text = String(req.body.text || '').trim().slice(0, 2000);
     if (!text) return back(res, `/admin/c/${id}`, 'err', 'Хоосон мессеж илгээх боломжгүй.');
-    try { await actions.replyManual(id, text); } catch (e) { return back(res, `/admin/c/${id}`, 'err', e.message); }
+    try { await actions.replyManual(id, text, { author: req.user.name }); } catch (e) { return back(res, `/admin/c/${id}`, 'err', e.message); }
+    await log(req, 'reply', `chat ${id}`, text);
     return back(res, `/admin/c/${id}`, 'ok', 'Илгээлээ. Бот 24 цаг зогсоно.');
   }));
   r.post('/admin/c/:id/delete', wrap(async (req, res) => {
     const out = await store.deleteUserData(Number(req.params.id));
     if (!out) return back(res, '/admin/conversations', 'err', 'Чат олдсонгүй.');
+    await log(req, 'delete_customer_data', `chat ${Number(req.params.id)}`, `${out.messages} messages, ${out.leads} leads`);
     return back(res, '/admin/conversations', 'ok', `Устгалаа: ${out.messages} мессеж, ${out.leads} лид.`);
   }));
 
@@ -297,6 +340,7 @@ export function createAdminRouter(deps) {
     const raw = String(req.body.value || '').replace(/[\s,₮]/g, '');
     if (raw && !/^\d{1,13}$/.test(raw)) return back(res, '/admin/leads', 'err', 'Дүнг тоогоор бичнэ үү.');
     const ok = await store.updateLead(id, { status, valueMnt: raw ? Number(raw) : null, note: String(req.body.note || '').trim().slice(0, 300) || null });
+    if (ok) await log(req, 'lead', `lead ${id}`, `${status}${raw ? ` ${raw}₮` : ''}`);
     return back(res, '/admin/leads', ok ? 'ok' : 'err', ok ? `Лид #${id}: ${STATUS_LABEL[status]}.` : 'Лид олдсонгүй.');
   }));
 
@@ -322,6 +366,7 @@ export function createAdminRouter(deps) {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) return res.status(400).send('Bad id');
     await store.resolveEvent(id);
+    await log(req, 'resolve_question', `question ${id}`);
     return back(res, '/admin/questions', 'ok', 'Шийдсэн гэж тэмдэглэлээ.');
   }));
 
@@ -369,6 +414,7 @@ export function createAdminRouter(deps) {
   r.post('/admin/notify/test', wrap(async (req, res) => {
     if (!notify) return back(res, '/admin/auto', 'err', 'Telegram тохируулаагүй байна.');
     const ok = await notify.send('✅ Chipmo бот: Telegram мэдэгдэл ажиллаж байна (самбараас тест).');
+    await log(req, 'telegram_test', null, ok ? 'ok' : notify.lastResult?.()?.error);
     return back(res, '/admin/auto', ok ? 'ok' : 'err', ok ? 'Тест мессеж групп руу явлаа.' : `Илгээж чадсангүй: ${notify.lastResult?.()?.error || 'тохиргоог шалгана уу'}`);
   }));
 
@@ -378,6 +424,7 @@ export function createAdminRouter(deps) {
       firstMessage: b.firstMessage === 'on', comments: b.comments === 'on',
       images: b.images ?? [], frequencyDays: b.frequencyDays, keywords: b.keywords, commentText: b.commentText, commentButton: b.commentButton,
     });
+    await log(req, 'auto_reply_settings', null, `first=${v.firstMessage} comments=${v.comments} images=${v.images.join(',')} days=${v.frequencyDays}`);
     let msg = 'Хадгаллаа.';
     if (v.comments) {
       // Comments arrive through the Page "feed" webhook: subscribe the price-offer pages to it.
@@ -389,6 +436,77 @@ export function createAdminRouter(deps) {
     }
     return back(res, '/admin/auto', 'ok', msg);
   }));
+
+
+  // ---------- Accounts (owner only) ----------
+  const ROLE_LABEL = { owner: 'Эзэмшигч', staff: 'Ажилтан' };
+  r.get('/admin/users', wrap(async (req, res) => {
+    const users = await store.listUsers();
+    const row = (u) => `<tr><td><b>${esc(u.name)}</b><div class="muted">${esc(u.username)}</div></td>
+      <td><span class="pill ${u.role === 'owner' ? 'human' : 'plain'}">${esc(ROLE_LABEL[u.role] || u.role)}</span> ${u.active ? '' : '<span class="pill bad">Идэвхгүй</span>'}</td>
+      <td class="muted">${u.last_login_at ? esc(rel(u.last_login_at)) : 'нэвтрээгүй'}</td>
+      <td><form method="post" action="/admin/users/${u.id}" class="leadform" style="grid-template-columns:130px minmax(140px,1fr) auto auto">
+        <select name="role" aria-label="Эрх">${Object.entries(ROLE_LABEL).map(([k, l]) => `<option value="${k}"${k === u.role ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>
+        <input type="password" name="password" autocomplete="new-password" placeholder="Шинэ нууц үг (заавал биш)" aria-label="Шинэ нууц үг">
+        <label class="row muted" style="gap:6px;white-space:nowrap"><input type="checkbox" name="active" style="width:auto"${u.active ? ' checked' : ''}>Идэвхтэй</label>
+        <button class="sec">Хадгалах</button></form></td></tr>`;
+    await page(res, 'Ажилтнууд', `${flash(req.query)}<div class="stack">
+      <div class="card"><h3>Ажилтан нэмэх</h3><form method="post" action="/admin/users" class="leadform" style="grid-template-columns:repeat(4,minmax(120px,1fr)) auto">
+        <input name="name" required maxlength="60" placeholder="Нэр (Сүхбат)" aria-label="Нэр">
+        <input name="username" required maxlength="40" pattern="[a-zA-Z0-9._\-]{3,40}" autocapitalize="none" placeholder="Нэвтрэх нэр (sukhbat)" aria-label="Нэвтрэх нэр">
+        <input type="password" name="password" required minlength="10" autocomplete="new-password" placeholder="Нууц үг, 10+ тэмдэгт" aria-label="Нууц үг">
+        <select name="role" aria-label="Эрх"><option value="staff">Ажилтан</option><option value="owner">Эзэмшигч</option></select>
+        <button>Нэмэх</button></form>
+        <p class="muted" style="margin-bottom:0">Ажилтан: чат харах, хариулах, ботыг зогсоох, лид, асуулт. Эзэмшигч: дээр нь тохиргоо, пэйж, ажилтан, үйлдлийн бүртгэл, өгөгдөл устгах. Нууц үгийг ажилтанд өөрөө дамжуулна.</p></div>
+      <div class="card">${users.length ? `<div class="tbl"><table><tr><th>Нэр</th><th>Эрх</th><th>Сүүлд нэвтэрсэн</th><th>Өөрчлөх</th></tr>${users.map(row).join('')}</table></div>` : empty(icon.leads, 'Ажилтан алга', 'Дээрээс нэмнэ үү. Одоо зөвхөн MCP_SECRET-ээр нэвтэрч байна.')}</div></div>`,
+    { active: 'users', sub: 'Хүн бүр өөрийн нэр, нууц үгээр нэвтэрч, хийсэн үйлдэл нь бүртгэгдэнэ' });
+  }));
+
+  r.post('/admin/users', wrap(async (req, res) => {
+    const name = String(req.body.name || '').trim().slice(0, 60);
+    const username = String(req.body.username || '').trim().toLowerCase();
+    const role = ['owner', 'staff'].includes(req.body.role) ? req.body.role : 'staff';
+    if (!name || !/^[a-z0-9._-]{3,40}$/.test(username)) return back(res, '/admin/users', 'err', 'Нэр, нэвтрэх нэрээ шалгана уу (латин үсэг, тоо, 3-40 тэмдэгт).');
+    const problem = passwordProblem(req.body.password);
+    if (problem) return back(res, '/admin/users', 'err', problem);
+    const created = await store.createUser({ username, name, role, passwordHash: hashPassword(req.body.password) });
+    if (!created) return back(res, '/admin/users', 'err', 'Ийм нэвтрэх нэр бүртгэлтэй байна.');
+    await log(req, 'user_add', username, role);
+    return back(res, '/admin/users', 'ok', `${name} нэмэгдлээ.`);
+  }));
+
+  r.post('/admin/users/:id', wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).send('Bad id');
+    const role = ['owner', 'staff'].includes(req.body.role) ? req.body.role : null;
+    const pw = String(req.body.password || '');
+    if (pw) { const problem = passwordProblem(pw); if (problem) return back(res, '/admin/users', 'err', problem); }
+    const ok = await store.updateUser(id, { role, active: req.body.active === 'on', passwordHash: pw ? hashPassword(pw) : null });
+    if (!ok) return back(res, '/admin/users', 'err', 'Ажилтан олдсонгүй.');
+    await log(req, 'user_change', `user ${id}`, `${role || ''}${req.body.active === 'on' ? ' active' : ' inactive'}${pw ? ' new password' : ''}`);
+    return back(res, '/admin/users', 'ok', 'Хадгаллаа.');
+  }));
+
+  // ---------- Audit log (owner only) ----------
+  const ACTION_LABEL = {
+    login: 'Нэвтэрсэн', logout: 'Гарсан', reply: 'Хариу бичсэн', pause: 'Ботыг зогсоосон', resume: 'Ботыг үргэлжлүүлсэн', delete_customer_data: 'Харилцагчийн өгөгдөл устгасан',
+    lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
+    take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
+  };
+  r.get('/admin/audit', wrap(async (req, res) => {
+    const who = req.query.user ? String(req.query.user).slice(0, 60) : null;
+    const rows = await store.listAudit({ userName: who, limit: 300 });
+    const names = [...new Set(rows.map((x) => x.user_name))];
+    await page(res, 'Үйлдлийн бүртгэл', `<div class="stack">
+      <div class="chips"><a class="chip${who ? '' : ' on'}" href="/admin/audit">Бүгд</a>${names.map((n) => `<a class="chip${n === who ? ' on' : ''}" href="/admin/audit?user=${encodeURIComponent(n)}">${esc(n)}</a>`).join('')}</div>
+      <div class="card">${rows.length ? `<div class="tbl"><table><tr><th>Хэзээ</th><th>Хэн</th><th>Үйлдэл</th><th>Юун дээр</th><th class="hide-m">Дэлгэрэнгүй</th></tr>
+      ${rows.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td>${esc(x.user_name)}</td><td>${esc(ACTION_LABEL[x.action] || x.action)}</td>
+        <td>${/^chat \d+$/.test(x.target || '') ? `<a href="/admin/c/${esc(x.target.slice(5))}">${esc(x.target)}</a>` : esc(x.target || '')}</td><td class="muted hide-m">${esc((x.detail || '').slice(0, 160))}</td></tr>`).join('')}</table></div>`
+    : empty(icon.check, 'Бүртгэл алга')}</div></div>`, { active: 'audit', sub: 'Сүүлийн 300 үйлдэл' });
+  }));
+
+  // Phone menu: every section in one list.
+  r.get('/admin/menu', wrap(async (req, res) => page(res, 'Цэс', '', { active: 'menu', menuPage: true })));
 
   // ---------- Pages: webhook apps, thread owners, ice breakers ----------
   r.get('/admin/pages', wrap(async (req, res) => {
@@ -439,6 +557,7 @@ export function createAdminRouter(deps) {
     try { await messenger.setIceBreakers(p.id, qs); } catch (e) { return back(res, `/admin/pages?page=${p.id}`, 'err', e.message); }
     // The n-th question is sent as payload ICE_n, so answers are saved in the same order.
     await saveIceAnswers(store, p.id, rows);
+    await log(req, 'ice_breakers', p.name, qs.join(' | '));
     const n = rows.filter((x) => x.text).length;
     return back(res, `/admin/pages?page=${p.id}`, 'ok', `Асуултуудыг хадгаллаа${n ? `, ${n} тогтмол хариулттай` : ''}.`);
   }));
@@ -447,12 +566,14 @@ export function createAdminRouter(deps) {
     const psid = String(req.body.psid || '');
     if (!/^\d+$/.test(psid)) return back(res, `/admin/pages?page=${p.id}`, 'err', 'Буруу хүсэлт.');
     try { await messenger.takeThreadControl(p.id, psid); } catch (e) { return back(res, `/admin/pages?page=${p.id}`, 'err', e.message); }
+    await log(req, 'take_thread', p.name, psid);
     return back(res, `/admin/pages?page=${p.id}`, 'ok', 'Чатыг бот руу шилжүүллээ.');
   }));
   r.post('/admin/pages/:id/subscribe', wrap(async (req, res) => {
     const p = await pageGuard(req.params.id); if (!p) return res.status(404).end();
     const feed = !!(brandOf(p.id)?.priceOffer && (await settings?.autoReply())?.comments);
     try { await messenger.subscribePage(p.id, { feed }); } catch (e) { return back(res, `/admin/pages?page=${p.id}`, 'err', e.message); }
+    await log(req, 'subscribe_page', p.name);
     return back(res, `/admin/pages?page=${p.id}`, 'ok', 'Холболоо.');
   }));
 
