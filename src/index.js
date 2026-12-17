@@ -112,7 +112,7 @@ async function main() {
     appId: config.fbAppId,
     publicBase: config.baseUrl,
     fbLogin: config.fbAppId && config.fbAppSecret ? {
-      appId: config.fbAppId, graphVersion: config.graphVersion,
+      appId: config.fbAppId, graphVersion: config.graphVersion, configId: process.env.FB_LOGIN_CONFIG_ID || '',
       exchange: (code, redirectUri) => exchangeCode(code, redirectUri),
       me: (token) => fetchMe(token),
     } : null,

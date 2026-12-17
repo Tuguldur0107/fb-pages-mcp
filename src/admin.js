@@ -122,7 +122,11 @@ export function createAdminRouter(deps) {
     if (!fbLogin?.appId) return res.redirect(303, '/admin/login');
     const state = crypto.randomBytes(16).toString('hex');
     res.setHeader('Set-Cookie', `${FB_STATE}=${state}; Path=/admin/login; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);
-    const qs = new URLSearchParams({ client_id: fbLogin.appId, redirect_uri: fbRedirect(req), state, scope: 'public_profile', response_type: 'code' });
+    // A Business-type Meta app refuses a dialog that asks only for public_profile ("This app needs at least
+    // one supported permission"), so it also asks for pages_show_list, which the app already uses to connect
+    // pages. Only /me (id, name) is ever read. With a Facebook Login for Business configuration, its id wins.
+    const qs = new URLSearchParams({ client_id: fbLogin.appId, redirect_uri: fbRedirect(req), state, response_type: 'code' });
+    if (fbLogin.configId) qs.set('config_id', fbLogin.configId); else qs.set('scope', 'public_profile,pages_show_list');
     return res.redirect(303, `https://www.facebook.com/${fbLogin.graphVersion || 'v21.0'}/dialog/oauth?${qs}`);
   });
   r.get('/admin/login/facebook/callback', wrap(async (req, res) => {
