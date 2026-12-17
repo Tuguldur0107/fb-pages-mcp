@@ -39,14 +39,18 @@ export const icon = {
   inbox: I('<path d="M3.5 13.5 6 5.5h12l2.5 8v5h-17z"/><path d="M3.5 13.5h5l1.5 2.5h4l1.5-2.5h5"/>'),
 };
 
+// [key, href, label, icon, ownerOnly]
 const NAV = [
   ['overview', '/admin', 'Тойм', icon.home],
   ['chats', '/admin/conversations', 'Чатууд', icon.chat],
   ['leads', '/admin/leads', 'Лидүүд', icon.leads],
   ['questions', '/admin/questions', 'Асуултууд', icon.help],
-  ['auto', '/admin/auto', 'Автомат', icon.bolt],
-  ['pages', '/admin/pages', 'Пэйжүүд', icon.pages],
+  ['auto', '/admin/auto', 'Автомат', icon.bolt, true],
+  ['pages', '/admin/pages', 'Пэйжүүд', icon.pages, true],
+  ['users', '/admin/users', 'Ажилтнууд', icon.leads, true],
+  ['audit', '/admin/audit', 'Бүртгэл', icon.check, true],
 ];
+const TABS = ['overview', 'chats', 'leads', 'questions'];
 
 const CSS = `
 :root{color-scheme:light;--bg:#f4f5f7;--surface:#fff;--surface-2:#f0f2f5;--border:#e3e6ea;--text:#16181d;--text-2:#5b6270;--accent:#2563eb;--accent-ink:#fff;--accent-soft:#e8efff;
@@ -65,7 +69,8 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .nav a{display:flex;gap:11px;align-items:center;padding:9px 10px;border-radius:8px;color:var(--text-2);font-weight:500;margin-bottom:2px}
 .nav a:hover{background:var(--surface-2);color:var(--text);text-decoration:none}.nav a.on{background:var(--accent-soft);color:var(--accent)}
 .nav .count{margin-left:auto;background:var(--bad);color:#fff;border-radius:10px;font-size:11px;padding:0 7px;line-height:18px}
-.side .foot{margin-top:auto;display:flex;gap:6px}
+.side>.nav{flex:1;overflow:auto}.side .me{padding:10px 8px;border-top:1px solid var(--border);font-size:13px;margin-bottom:8px}.side .me b{display:block}.side .me span{color:var(--text-2);font-size:12px}
+.side .foot{display:flex;gap:6px}
 .iconbtn{background:transparent;border:1px solid var(--border);color:var(--text-2);border-radius:8px;padding:7px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:13px}
 .iconbtn:hover{color:var(--text);background:var(--surface-2)}
 .content{min-width:0;display:flex;flex-direction:column}
@@ -75,6 +80,7 @@ main{padding:18px 28px 40px;width:100%;max-width:1440px}
 .card h3{margin:0 0 12px;font-size:15px}.card h3 .muted{font-weight:400}
 .stack>*+*{margin-top:16px}.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:16px}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+@media (min-width:1100px){.kpis.k4{grid-template-columns:repeat(4,1fr)}}
 .kpi{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;box-shadow:var(--shadow);color:var(--text);display:block}
 a.kpi:hover{border-color:var(--accent);text-decoration:none}.kpi .l{font-size:13px;color:var(--text-2)}.kpi .v{font-size:26px;font-weight:700;letter-spacing:-.02em;margin:2px 0}
 .delta{font-size:12px;color:var(--text-2);display:flex;align-items:center;gap:3px}.delta .ic{width:14px;height:14px}.delta.up{color:var(--good)}.delta.dn{color:var(--bad)}.delta.neutral .ic{display:none}
@@ -122,6 +128,8 @@ details.danger{padding:0 18px 12px;font-size:13px;color:var(--text-2)}details.da
 .imgs{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px}.imgs label{position:relative;display:block;border:2px solid var(--border);border-radius:10px;overflow:hidden;cursor:pointer;background:var(--surface-2)}
 .imgs img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover}.imgs input{position:absolute;top:8px;left:8px;width:18px;height:18px;margin:0;accent-color:var(--accent)}
 .imgs label:has(input:checked){border-color:var(--accent)}.imgs label:has(input:not(:checked)) img{opacity:.45}.imgs .n{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.6);color:#fff;font-size:11px;border-radius:6px;padding:1px 6px}
+.leadform{display:grid;grid-template-columns:170px 130px minmax(120px,1fr) auto;gap:8px;align-items:center}
+.leadform .st-won{border-color:var(--good);color:var(--good)}.leadform .st-lost{color:var(--bad)}.leadform .st-quoted{color:var(--warn)}
 .note{background:var(--warn-soft);color:var(--text);border-radius:10px;padding:10px 14px;font-size:13px}
 .field{display:block}.field>span{display:block;font-size:13px;font-weight:600;margin-bottom:5px}.field small{display:block;color:var(--text-2);font-size:12px;margin-top:4px}
 .login{min-height:100vh;display:grid;place-items:center;padding:16px}.login .card{width:100%;max-width:380px;padding:28px}
@@ -133,7 +141,7 @@ details.danger{padding:0 18px 12px;font-size:13px;color:var(--text-2)}details.da
  .inbox{grid-template-columns:1fr}.inbox .listpane{max-height:none}.inbox.has-conv .listpane{display:none}.inbox:not(.has-conv) .convpane{display:none}
  .inbox .convpane{height:calc(100vh - 170px)}.kpi .v{font-size:22px}.msg{max-width:88%}.convhead{padding:10px 12px;gap:8px}.convhead .av{display:none}.convhead button{padding:7px 10px;font-size:13px}
  .app{background:none}.leadbar,.msgs,.composer{padding-left:12px;padding-right:12px}
- .hide-m{display:none}
+ .hide-m{display:none}.leadform{grid-template-columns:1fr 1fr;min-width:240px}.leadform input[name=note]{grid-column:1/-1}
 }
 @media (min-width:901px){.only-m{display:none}}
 `;
@@ -156,14 +164,18 @@ function head(title) {
 <meta name="theme-color" content="#2563eb"><title>${esc(title)} · Chipmo бот</title><style>${CSS}</style><script>${JS}</script></head>`;
 }
 
-/** Full page with the sidebar (desktop) and bottom tabs (phone). opts: { active, sub, actions, badges } */
-export function layout(title, body, { active = '', sub = '', actions = '', badges = {} } = {}) {
-  const nav = NAV.map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span>${badges[k] ? `<span class="count">${esc(badges[k])}</span>` : ''}</a>`).join('');
-  const tabs = NAV.map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span></a>`).join('');
+/** Full page with the sidebar (desktop) and bottom tabs (phone). opts: { active, sub, actions, badges, user, menuPage } */
+export function layout(title, body, { active = '', sub = '', actions = '', badges = {}, user = null, menuPage = false } = {}) {
+  const items = NAV.filter(([, , , , ownerOnly]) => !ownerOnly || user?.role === 'owner');
+  const nav = items.map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span>${badges[k] ? `<span class="count">${esc(badges[k])}</span>` : ''}</a>`).join('');
+  const tabs = items.filter(([k]) => TABS.includes(k)).map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span></a>`).join('')
+    + `<a href="/admin/menu" class="${active === 'menu' || !TABS.includes(active) ? 'on' : ''}">${icon.pages}<span>Цэс</span></a>`;
+  if (menuPage) body = `<div class="card nav" style="padding:8px">${nav}</div>`;
+  const who = user ? `<div class="me"><b>${esc(user.name)}</b><span>${user.role === 'owner' ? 'Эзэмшигч' : 'Ажилтан'}</span></div>` : '';
   return `${head(title)}<body><div class="app">
 <aside class="side"><div class="brand"><div class="logo">C</div><div><b>Chipmo</b><span>Messenger бот</span></div></div>
 <nav class="nav">${nav}</nav>
-<div class="foot"><button type="button" class="iconbtn" data-theme-toggle title="Өнгө солих">${icon.moon}</button>
+${who}<div class="foot"><button type="button" class="iconbtn" data-theme-toggle title="Өнгө солих">${icon.moon}</button>
 <form class="inline" method="post" action="/admin/logout"><button class="iconbtn" title="Гарах">${icon.out}<span>Гарах</span></button></form></div></aside>
 <div class="content"><div class="top"><div><h1>${esc(title)}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
 <div class="act">${actions}<button type="button" class="iconbtn only-m" data-theme-toggle title="Өнгө солих">${icon.moon}</button></div></div>
