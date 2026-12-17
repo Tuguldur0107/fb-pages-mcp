@@ -80,6 +80,15 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
     assert.equal(await store.saveCommentReply(cr), false);
     assert.equal(await store.commentReplied({ ...cr, commentId: 'C2' }), true, 'same person, same post');
     assert.equal(await store.commentReplied({ ...cr, commentId: 'C3', postId: 'P_2' }), false);
+    const [lead] = await store.listLeads({});
+    assert.equal(lead.status, 'new');
+    assert.ok(lead.conversation_id > 0, 'lead links to its chat');
+    assert.equal(await store.updateLead(lead.id, { status: 'won', valueMnt: 1250000, note: 'гэрээ' }), true);
+    assert.deepEqual((await store.leadFunnel()).map((x) => [x.status, x.n, x.value]), [['won', 1, 1250000]]);
+    assert.equal((await store.listLeads({ status: 'won' })).length, 1);
+    const ha = await store.handoffAnswers(new Date(Date.now() - 3600_000));
+    assert.equal(ha.length, 1);
+    assert.equal(ha[0].answered, null);
     const usage = await store.usageByModel(new Date(Date.now() - 3600_000));
     assert.ok(usage.length >= 1 && typeof usage[0].input_tokens === 'number' && usage[0].calls >= 1, JSON.stringify(usage));
     // privacy request: delete everything about this customer

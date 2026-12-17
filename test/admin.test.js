@@ -18,6 +18,9 @@ function fakes() {
     async dailyUsage() { return [{ day: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10), model: 'claude-haiku-5-5', input_tokens: 1000, output_tokens: 500 }]; },
     async listEvents({ resolved }) { return resolved ? [] : [{ id: 7, conversation_id: 1, kind: 'unknown', question: 'Ажлын цаг <x>?', detail: 'алга', created_at: now, page_name: 'Chipmo' }]; },
     async resolveEvent(id) { calls.push(['resolve', id]); return true; },
+    async handoffAnswers() { return [{ conversation_id: 1, asked: new Date(Date.now() - 3600_000), answered: new Date(Date.now() - 3000_000) }, { conversation_id: 2, asked: new Date(Date.now() - 600_000), answered: null }]; },
+    async leadFunnel() { return [{ status: 'new', n: 1, value: 0 }, { status: 'won', n: 2, value: 5000000 }, { status: 'lost', n: 1, value: 0 }]; },
+    async updateLead(id, v) { calls.push(['lead', id, v]); return id === 5; },
     saved: new Map(),
     async getSetting(k) { return this.saved.get(k) ?? null; },
     async setSetting(k, v) { this.saved.set(k, v); calls.push(['setting', k]); },
@@ -161,5 +164,23 @@ test('admin auto replies: shows the settings, saves them and subscribes the page
     const off = await fetch(`${t.base}/admin/auto`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: t.base, cookie: sess }, body: 'frequencyDays=7' });
     assert.equal(off.status, 303);
     assert.deepEqual([t.store.saved.get('auto_reply').firstMessage, t.store.saved.get('auto_reply').comments, t.store.saved.get('auto_reply').images], [false, false, []]);
+  } finally { t.server.close(); }
+});
+
+test('admin leads: pipeline status, value and note are saved and validated', async () => {
+  const t = await start();
+  try {
+    const sess = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
+    const html = await (await t.get('/admin/leads', sess)).text();
+    assert.ok(html.includes('5,000,000₮') && html.includes('67%'), 'won value and conversion');
+    const ok = await t.post('/admin/leads/5', { status: 'won', value: '1,250,000₮', note: 'гэрээ' }, sess);
+    assert.match(ok.headers.get('location'), /^\/admin\/leads\?ok=/);
+    assert.deepEqual(t.calls.at(-1), ['lead', 5, { status: 'won', valueMnt: 1250000, note: 'гэрээ' }]);
+    assert.match((await t.post('/admin/leads/5', { status: 'hacked' }, sess)).headers.get('location'), /err=/);
+    assert.match((await t.post('/admin/leads/5', { status: 'won', value: '12abc' }, sess)).headers.get('location'), /err=/);
+    const home = await (await t.get('/admin', sess)).text();
+    assert.ok(home.includes('10 мин') && home.includes('Хариу хүлээж буй'), 'staff response median shown');
+    const csv = await (await t.get('/admin/leads?format=csv', sess)).text();
+    assert.ok(csv.startsWith('date,brand,name,phone,company,need,status,value_mnt,note'), 'BOM is dropped by fetch; header has the pipeline columns');
   } finally { t.server.close(); }
 });

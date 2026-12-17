@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { costUsd } from './bot/pricing.js';
 import { brandForPage } from './bot/brands.js';
+import { LEAD_STATUSES, LEAD_STATUS_KEYS, responseStats, minutesLabel, mnt } from './bot/metrics.js';
 import { PRICE_IMAGE_COUNT, ICE_ANSWER_DRAFTS, getIceAnswers, saveIceAnswers } from './bot/settings.js';
 import { esc, fmtTime, ago, icon, layout, bare, flash, empty, kpi, avatar, barChart, legend } from './admin/ui.js';
 
@@ -121,6 +122,8 @@ export function createAdminRouter(deps) {
       store.listConversations({ limit: 6 }), store.usageByModel(today0), store.usageByModel(yest0, sameTimeYesterday),
       store.usageByModel(new Date(Date.now() - 30 * DAY)), store.listEvents({ kinds: ['unknown', 'handoff'], resolved: false, limit: 5 }),
     ]);
+    const [resp7, funnel] = await Promise.all([store.handoffAnswers(new Date(Date.now() - 7 * DAY)).then((x) => responseStats(x)), store.leadFunnel()]);
+    const wonValue = funnel.find((x) => x.status === 'won')?.value || 0;
     const spent = sumCost(useToday);
     const days = lastDays(14, tzOffsetMinutes);
     const byDay = new Map(daily.map((d) => [d.day, d]));
@@ -129,13 +132,15 @@ export function createAdminRouter(deps) {
     const capPct = dailyCostUsd > 0 ? Math.min(100, (spent / dailyCostUsd) * 100) : 0;
     const hasData = days.some((d) => byDay.has(d));
 
-    const kpis = `<div class="kpis">
+    const kpis = `<div class="kpis k4">
       ${kpi('Харилцагчийн мессеж', today.user_messages, { now: today.user_messages, before: yest.user_messages })}
       ${kpi('Ботын хариулт', today.bot_messages, { now: today.bot_messages, before: yest.bot_messages })}
       ${kpi('Идэвхтэй чат', today.active_conversations, { href: '/admin/conversations', now: today.active_conversations, before: yest.active_conversations })}
       ${kpi('Шинэ лид', today.leads, { href: '/admin/leads', now: today.leads, before: yest.leads })}
-      ${kpi('Ажилтан хүлээж буй чат', today.human_conversations, { href: '/admin/conversations?status=human' })}
-      ${kpi('AI зардал', money(spent, 4), { now: spent, before: sumCost(useYest), goodUp: false })}</div>`;
+      ${kpi('AI зардал', money(spent, 4), { now: spent, before: sumCost(useYest), goodUp: false })}
+      ${kpi('Ажилтны хариу (медиан, 7 хоног)', minutesLabel(resp7.medianMin), { href: '/admin/conversations?status=human' })}
+      ${kpi('Хариу хүлээж буй', resp7.waiting ? `${resp7.waiting} чат · ${minutesLabel(resp7.oldestWaitingMin)}` : 0, { href: '/admin/conversations?status=human' })}
+      ${kpi('Бот авчирсан борлуулалт', mnt(wonValue), { href: '/admin/leads?status=won' })}</div>`;
 
     const cap = dailyCostUsd > 0 ? `<div class="card"><div class="row"><b class="grow">Өдрийн AI зардлын хязгаар</b><span class="muted">${money(spent)} / ${money(dailyCostUsd)}</span></div>
       <div class="meter${capPct >= 80 ? ' warn' : ''}" style="margin-top:10px"><span style="width:${capPct.toFixed(1)}%"></span></div>
@@ -249,21 +254,50 @@ export function createAdminRouter(deps) {
     return back(res, '/admin/conversations', 'ok', `Устгалаа: ${out.messages} мессеж, ${out.leads} лид.`);
   }));
 
-  // ---------- Leads ----------
+  // ---------- Leads: sales pipeline ----------
+  const STATUS_LABEL = Object.fromEntries(LEAD_STATUSES);
   r.get('/admin/leads', wrap(async (req, res) => {
     const brand = ['chipmo', 'entry'].includes(req.query.brand) ? req.query.brand : null;
-    const leads = await store.listLeads({ brand, limit: 500 });
+    const status = LEAD_STATUS_KEYS.includes(req.query.status) ? req.query.status : null;
+    const leads = await store.listLeads({ brand, status, limit: 500 });
     if (req.query.format === 'csv') {
       const cell = (v) => `"${String(v ?? '').replace(/"/g, '""').replace(/^[=+\-@]/, "'$&")}"`;
       res.type('text/csv').setHeader('Content-Disposition', 'attachment; filename="leads.csv"');
-      return res.send(`\uFEFFdate,brand,name,phone,company,need\n${leads.map((l) => [t(l.created_at), l.brand, l.name, l.phone, l.company, l.need].map(cell).join(',')).join('\n')}\n`);
+      return res.send(`\uFEFFdate,brand,name,phone,company,need,status,value_mnt,note\n${leads.map((l) => [t(l.created_at), l.brand, l.name, l.phone, l.company, l.need, STATUS_LABEL[l.status] || l.status, l.value_mnt ?? '', l.note].map(cell).join(',')).join('\n')}\n`);
     }
-    const chip = (label, b) => `<a class="chip${(b || null) === brand ? ' on' : ''}" href="/admin/leads${b ? `?brand=${b}` : ''}">${esc(label)}</a>`;
-    return page(res, 'Лидүүд', `<div class="stack"><div class="row"><div class="chips grow">${chip('Бүгд', null)}${chip('Chipmo', 'chipmo')}${chip('Entry', 'entry')}</div></div>
-      <div class="card">${leads.length ? `<div class="tbl"><table><tr><th>Огноо</th><th>Брэнд</th><th>Нэр</th><th>Утас</th><th>Компани</th><th>Хэрэгцээ</th></tr>
-      ${leads.map((l) => `<tr><td class="muted">${esc(t(l.created_at))}</td><td><span class="pill plain">${esc(l.brand)}</span></td><td>${esc(l.name)}</td><td>${l.phone ? `<a href="tel:${esc(String(l.phone).replace(/[^\d+]/g, ''))}">${esc(l.phone)}</a>` : ''}</td><td>${esc(l.company)}</td><td>${esc(l.need)}</td></tr>`).join('')}</table></div>`
-    : empty(icon.leads, 'Лид алга', 'Харилцагч утас, нэрээ үлдээхэд бот энд нэмнэ.')}</div></div>`,
-    { active: 'leads', sub: `${leads.length} лид`, actions: `<a class="btn sec" href="/admin/leads?format=csv${brand ? `&brand=${brand}` : ''}">${icon.csv}<span>CSV татах</span></a>` });
+    const funnel = await store.leadFunnel(brand);
+    const f = Object.fromEntries(funnel.map((x) => [x.status, x]));
+    const total = funnel.reduce((a, x) => a + x.n, 0);
+    const won = f.won?.n || 0; const lost = f.lost?.n || 0;
+    const qs = (o) => { const p = new URLSearchParams({ ...(brand ? { brand } : {}), ...(status ? { status } : {}), ...o }); for (const [k, v] of [...p]) if (!v) p.delete(k); const x = p.toString(); return x ? `?${x}` : ''; };
+    const chip = (label, key, val) => { const cur = key === 'brand' ? brand : status; return `<a class="chip${(val || null) === cur ? ' on' : ''}" href="/admin/leads${qs({ [key]: val || '' })}">${esc(label)}</a>`; };
+    const kpis = `<div class="kpis k4">${LEAD_STATUSES.map(([k, label]) => kpi(label, f[k]?.n || 0, { href: `/admin/leads${qs({ status: k })}` })).join('')}
+      ${kpi('Борлуулалтын дүн', mnt(f.won?.value || 0))}${kpi('Хөрвүүлэлт', won + lost ? `${Math.round((won / (won + lost)) * 100)}%` : '—')}</div>`;
+    const row = (l) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(l.created_at).slice(0, 10))}<div><span class="pill plain">${esc(l.brand)}</span></div></td>
+      <td><b>${esc(l.name || '—')}</b>${l.phone ? `<div><a href="tel:${esc(String(l.phone).replace(/[^\d+]/g, ''))}">${esc(l.phone)}</a></div>` : ''}<div class="muted">${esc(l.company || '')}</div></td>
+      <td>${esc(l.need || '')}${l.conversation_id ? ` <a class="muted" href="/admin/c/${l.conversation_id}">Чат</a>` : ''}</td>
+      <td><form method="post" action="/admin/leads/${l.id}" class="leadform">
+        <select name="status" aria-label="Төлөв" class="st-${esc(l.status)}">${LEAD_STATUSES.map(([k, label]) => `<option value="${k}"${k === l.status ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>
+        <input name="value" inputmode="numeric" placeholder="Дүн, ₮" value="${l.value_mnt ? esc(Math.round(l.value_mnt).toLocaleString('en-US')) : ''}" aria-label="Дүн">
+        <input name="note" maxlength="300" placeholder="Тэмдэглэл" value="${esc(l.note || '')}" aria-label="Тэмдэглэл">
+        <button class="sec">Хадгалах</button></form></td></tr>`;
+    return page(res, 'Лидүүд', `${flash(req.query)}<div class="stack">${kpis}
+      <div class="row"><div class="chips">${chip('Бүх брэнд', 'brand', null)}${chip('Chipmo', 'brand', 'chipmo')}${chip('Entry', 'brand', 'entry')}</div>
+        <div class="chips">${chip('Бүх төлөв', 'status', null)}${LEAD_STATUSES.map(([k, label]) => chip(label, 'status', k)).join('')}</div></div>
+      <div class="card">${leads.length ? `<div class="tbl"><table><tr><th>Огноо</th><th>Харилцагч</th><th>Хэрэгцээ</th><th style="min-width:min(560px,60vw)">Төлөв, дүн, тэмдэглэл</th></tr>${leads.map(row).join('')}</table></div>`
+    : empty(icon.leads, 'Лид алга', status ? 'Энэ төлөвт лид алга.' : 'Харилцагч утас, нэрээ үлдээхэд бот энд нэмнэ.')}</div></div>`,
+    { active: 'leads', sub: `Нийт ${total} лид · бот авчирсан борлуулалт ${esc(mnt(f.won?.value || 0))}`, actions: `<a class="btn sec" href="/admin/leads?format=csv${brand ? `&brand=${brand}` : ''}">${icon.csv}<span>CSV татах</span></a>` });
+  }));
+
+  r.post('/admin/leads/:id', wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).send('Bad id');
+    const status = LEAD_STATUS_KEYS.includes(req.body.status) ? req.body.status : null;
+    if (!status) return back(res, '/admin/leads', 'err', 'Буруу төлөв.');
+    const raw = String(req.body.value || '').replace(/[\s,₮]/g, '');
+    if (raw && !/^\d{1,13}$/.test(raw)) return back(res, '/admin/leads', 'err', 'Дүнг тоогоор бичнэ үү.');
+    const ok = await store.updateLead(id, { status, valueMnt: raw ? Number(raw) : null, note: String(req.body.note || '').trim().slice(0, 300) || null });
+    return back(res, '/admin/leads', ok ? 'ok' : 'err', ok ? `Лид #${id}: ${STATUS_LABEL[status]}.` : 'Лид олдсонгүй.');
   }));
 
   // ---------- Questions the bot could not answer ----------
