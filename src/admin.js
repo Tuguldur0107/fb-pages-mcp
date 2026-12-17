@@ -5,6 +5,8 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import { costUsd } from './bot/pricing.js';
+import { brandForPage } from './bot/brands.js';
+import { PRICE_IMAGE_COUNT } from './bot/settings.js';
 import { esc, fmtTime, ago, icon, layout, bare, flash, empty, kpi, avatar, barChart, legend } from './admin/ui.js';
 
 export { barChart } from './admin/ui.js';
@@ -29,7 +31,8 @@ function lastDays(n, tzMin) {
  * deps: { secret, sessionKey, store, messenger, actions, listPages, appId, tzOffsetMinutes, dailyCostUsd }
  */
 export function createAdminRouter(deps) {
-  const { secret, sessionKey, store, messenger, actions, listPages, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0 } = deps;
+  const { secret, sessionKey, store, messenger, actions, settings, listPages, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0 } = deps;
+  const brandOf = deps.brandForPage || brandForPage;
   const r = express.Router();
   const t = (x) => fmtTime(x, tzOffsetMinutes);
   const rel = (x) => ago(x, tzOffsetMinutes);
@@ -288,6 +291,55 @@ export function createAdminRouter(deps) {
     return back(res, '/admin/questions', 'ok', 'Шийдсэн гэж тэмдэглэлээ.');
   }));
 
+
+  // ---------- Автомат хариулт: price images on first contact, private replies to comments ----------
+  r.get('/admin/auto', wrap(async (req, res) => {
+    const cfg = await settings.autoReply();
+    const pages = (await listPages()).filter((p) => brandOf(p.id)?.priceOffer);
+    const feedState = await Promise.all(pages.map(async (p) => {
+      const d = await messenger.diagnose(p.id).catch((e) => ({ error: e.message }));
+      const ours = (d.subscribed_apps || []).find((a) => a.name === 'pages-mcp' || String(a.id || '') === String(appId));
+      return { p, ok: !!ours?.fields?.includes('feed'), error: d.error || d.subscribed_apps_error };
+    }));
+    const img = (n) => `<label><input type="checkbox" name="images" value="${n}"${cfg.images.includes(n) ? ' checked' : ''}><img loading="lazy" src="/media/bizpro/chipmo-une-sanal-${String(n).padStart(2, '0')}.png" alt="Зураг ${n}"><span class="n">${n}</span></label>`;
+    await page(res, 'Автомат хариулт', `${flash(req.query)}<form method="post" action="/admin/auto" class="stack">
+      <div class="card stack"><h3>Шинэ чат</h3>
+        <label class="switch"><input type="checkbox" name="firstMessage"${cfg.firstMessage ? ' checked' : ''}><div><b>Анхны мессежид үнийн саналын зургуудыг явуулах</b>
+          <span>Chipmo пэйжид анх бичсэн хүн, story-д хариулсан, Click-to-Messenger зар эсвэл "Мессеж илгээх" товч дарсан хүн бүрд ботын хариултын дараа очно.</span></div></label>
+        <label class="field" style="max-width:260px"><span>Нэг хүнд хэдэн хоногт нэг удаа</span><input type="number" name="frequencyDays" min="1" max="90" value="${esc(cfg.frequencyDays)}"><small>1-90 хоног</small></label></div>
+      <div class="card"><h3>Илгээх зургууд <span class="muted">${cfg.images.length}/${PRICE_IMAGE_COUNT} сонгосон</span></h3>
+        <div class="imgs">${Array.from({ length: PRICE_IMAGE_COUNT }, (_, i) => img(i + 1)).join('')}</div>
+        <p class="muted" style="margin-bottom:0">Бот "үнийн санал" гэж асуухад ч эдгээр зургууд л очно.</p></div>
+      <div class="card stack"><h3>Пост, reel-ийн коммент</h3>
+        <label class="switch"><input type="checkbox" name="comments"${cfg.comments ? ' checked' : ''}><div><b>Коммент бичсэн хүнд Messenger-ээр хариулах</b>
+          <span>Boost-тэй, boost-гүй бүх пост, reel. Нэг коммент, нэг хүнд нэг пост дээр нэг л удаа. Хүн товчийг дарж хариулахад зургууд очно.</span></div></label>
+        <label class="field"><span>Түлхүүр үгс</span><textarea name="keywords" rows="2" placeholder="үнэ, мэдээлэл, demo">${esc(cfg.keywords.join(', '))}</textarea><small>Таслалаар тусгаарлана. Хоосон бол бүх комментод хариулна.</small></label>
+        <label class="field"><span>Messenger-ээр очих мессеж</span><textarea name="commentText" rows="3" maxlength="600">${esc(cfg.commentText)}</textarea></label>
+        <label class="field" style="max-width:320px"><span>Товчны бичиг</span><input name="commentButton" maxlength="20" value="${esc(cfg.commentButton)}"><small>20 тэмдэгт хүртэл</small></label>
+        <div class="note"><b>Анхаар:</b> Business Suite-ийн "Comment to message" автомат хариу (мэдээлэл, DEMO, +, 1) асаалттай бол тэр түлхүүр үгтэй комментод хүн хоёр мессеж авна. Аль нэгийг нь унтраана уу.</div>
+        <div class="muted">${feedState.map((f) => `${esc(f.p.name)}: ${f.error ? esc(f.error) : f.ok ? '<span class="pill good">коммент холбогдсон</span>' : '<span class="pill human">коммент холбогдоогүй, хадгалахад холбоно</span>'}`).join(' · ') || 'Chipmo пэйж холбогдоогүй'}</div></div>
+      <div class="row"><button>${icon.check}<span>Хадгалах</span></button></div></form>`,
+    { active: 'auto', sub: 'Үнийн саналын зургууд, коммент дээрх Messenger хариулт' });
+  }));
+
+  r.post('/admin/auto', wrap(async (req, res) => {
+    const b = req.body;
+    const v = await settings.saveAutoReply({
+      firstMessage: b.firstMessage === 'on', comments: b.comments === 'on',
+      images: b.images ?? [], frequencyDays: b.frequencyDays, keywords: b.keywords, commentText: b.commentText, commentButton: b.commentButton,
+    });
+    let msg = 'Хадгаллаа.';
+    if (v.comments) {
+      // Comments arrive through the Page "feed" webhook: subscribe the price-offer pages to it.
+      const pages = (await listPages()).filter((p) => brandOf(p.id)?.priceOffer);
+      const failed = [];
+      for (const p of pages) { try { await messenger.subscribePage(p.id, { feed: true }); } catch (e) { failed.push(`${p.name}: ${e.message}`); } }
+      if (failed.length) return back(res, '/admin/auto', 'err', `Хадгаллаа, гэхдээ коммент холбож чадсангүй: ${failed.join('; ')}`);
+      msg = 'Хадгаллаа. Chipmo пэйжүүдийг коммент хүлээн авахаар холболоо.';
+    }
+    return back(res, '/admin/auto', 'ok', msg);
+  }));
+
   // ---------- Pages: webhook apps, thread owners, ice breakers ----------
   r.get('/admin/pages', wrap(async (req, res) => {
     const pages = await listPages();
@@ -332,7 +384,8 @@ export function createAdminRouter(deps) {
   }));
   r.post('/admin/pages/:id/subscribe', wrap(async (req, res) => {
     const p = await pageGuard(req.params.id); if (!p) return res.status(404).end();
-    try { await messenger.subscribePage(p.id); } catch (e) { return back(res, `/admin/pages?page=${p.id}`, 'err', e.message); }
+    const feed = !!(brandOf(p.id)?.priceOffer && (await settings?.autoReply())?.comments);
+    try { await messenger.subscribePage(p.id, { feed }); } catch (e) { return back(res, `/admin/pages?page=${p.id}`, 'err', e.message); }
     return back(res, `/admin/pages?page=${p.id}`, 'ok', 'Холболоо.');
   }));
 

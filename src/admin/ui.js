@@ -35,6 +35,7 @@ export const icon = {
   csv: I('<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19.5h14"/>'),
   send: I('<path d="M4 12 20 4l-6 16-3-7z"/>'),
   check: I('<path d="M5 12.5 10 17l9-10"/>'),
+  bolt: I('<path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/>'),
   inbox: I('<path d="M3.5 13.5 6 5.5h12l2.5 8v5h-17z"/><path d="M3.5 13.5h5l1.5 2.5h4l1.5-2.5h5"/>'),
 };
 
@@ -43,6 +44,7 @@ const NAV = [
   ['chats', '/admin/conversations', 'Чатууд', icon.chat],
   ['leads', '/admin/leads', 'Лидүүд', icon.leads],
   ['questions', '/admin/questions', 'Асуултууд', icon.help],
+  ['auto', '/admin/auto', 'Автомат', icon.bolt],
   ['pages', '/admin/pages', 'Пэйжүүд', icon.pages],
 ];
 
@@ -114,12 +116,20 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 .composer{border-top:1px solid var(--border);padding:12px 18px;display:flex;gap:10px;align-items:flex-end;background:var(--surface)}.composer textarea{resize:none;min-height:42px;max-height:160px}
 details.danger{padding:0 18px 12px;font-size:13px;color:var(--text-2)}details.danger summary{cursor:pointer;padding:6px 0}
 .tabs-m{display:none}
+.switch{display:flex;gap:12px;align-items:flex-start;cursor:pointer}.switch input{appearance:none;-webkit-appearance:none;width:42px;height:24px;border-radius:99px;background:var(--border);position:relative;flex:none;padding:0;border:0;cursor:pointer;transition:background .15s;margin-top:1px}
+.switch input::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s;box-shadow:0 1px 2px rgba(0,0,0,.25)}
+.switch input:checked{background:var(--accent)}.switch input:checked::after{left:21px}.switch b{display:block}.switch span{color:var(--text-2);font-size:13px}
+.imgs{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px}.imgs label{position:relative;display:block;border:2px solid var(--border);border-radius:10px;overflow:hidden;cursor:pointer;background:var(--surface-2)}
+.imgs img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover}.imgs input{position:absolute;top:8px;left:8px;width:18px;height:18px;margin:0;accent-color:var(--accent)}
+.imgs label:has(input:checked){border-color:var(--accent)}.imgs label:has(input:not(:checked)) img{opacity:.45}.imgs .n{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.6);color:#fff;font-size:11px;border-radius:6px;padding:1px 6px}
+.note{background:var(--warn-soft);color:var(--text);border-radius:10px;padding:10px 14px;font-size:13px}
+.field{display:block}.field>span{display:block;font-size:13px;font-weight:600;margin-bottom:5px}.field small{display:block;color:var(--text-2);font-size:12px;margin-top:4px}
 .login{min-height:100vh;display:grid;place-items:center;padding:16px}.login .card{width:100%;max-width:380px;padding:28px}
 @media (max-width:900px){
  .app{grid-template-columns:1fr}.side{display:none}
  .top{padding:14px 16px 0}.top h1{font-size:19px}main{padding:14px 16px 96px}
  .tabs-m{display:flex;position:fixed;bottom:0;left:0;right:0;background:var(--surface);border-top:1px solid var(--border);z-index:10;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
- .tabs-m a{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--text-2);padding:4px 0}.tabs-m a.on{color:var(--accent)}.tabs-m a:hover{text-decoration:none}
+ .tabs-m a{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10.5px;white-space:nowrap;color:var(--text-2);padding:4px 0}.tabs-m a.on{color:var(--accent)}.tabs-m a:hover{text-decoration:none}
  .inbox{grid-template-columns:1fr}.inbox .listpane{max-height:none}.inbox.has-conv .listpane{display:none}.inbox:not(.has-conv) .convpane{display:none}
  .inbox .convpane{height:calc(100vh - 170px)}.kpi .v{font-size:22px}.msg{max-width:88%}.convhead{padding:10px 12px;gap:8px}.convhead .av{display:none}.convhead button{padding:7px 10px;font-size:13px}
  .app{background:none}.leadbar,.msgs,.composer{padding-left:12px;padding-right:12px}

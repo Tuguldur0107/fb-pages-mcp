@@ -41,7 +41,7 @@ export function startBotWorker({ pool, process: processEvent, intervalMs = 1000,
         const jobs = await claim();
         const chats = new Map();
         for (const j of jobs) {
-          const k = `${j.payload.page_id}:${j.payload.psid}`;
+          const k = `${j.payload.page_id}:${j.payload.psid || j.payload.from_id}`;
           if (!chats.has(k)) chats.set(k, []);
           chats.get(k).push(j);
         }

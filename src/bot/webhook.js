@@ -15,6 +15,17 @@ export function extractEvents(body) {
   if (body?.object !== 'page') return out;
   for (const entry of body.entry || []) {
     const pageId = String(entry.id);
+    // Page feed: a new comment on a post or reel (boosted or not). The Page's own comments are skipped.
+    for (const ch of entry.changes || []) {
+      const v = ch.value || {};
+      if (ch.field !== 'feed' || v.item !== 'comment' || v.verb !== 'add' || !v.comment_id) continue;
+      if (String(v.from?.id || '') === pageId) continue;
+      out.push({
+        type: 'comment', page_id: pageId, mid: `comment:${v.comment_id}`, comment_id: String(v.comment_id),
+        post_id: v.post_id ? String(v.post_id) : null, parent_id: v.parent_id ? String(v.parent_id) : null,
+        from_id: v.from?.id ? String(v.from.id) : null, text: String(v.message || '').trim(), ts: v.created_time || null,
+      });
+    }
     for (const ev of entry.messaging || []) {
       const msg = ev.message;
       if (msg?.is_echo) {

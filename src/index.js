@@ -8,7 +8,7 @@ import { startScheduler } from './scheduler.js';
 import { ensureMediaDir } from './media.js';
 import { signState, verifyState, safeEqual } from './crypto.js';
 import { exchangeCode, longLivedUserToken, fetchUserPages } from './graph.js';
-import { mountBot, botStore, botMessenger, botActions } from './bot/index.js';
+import { mountBot, botStore, botMessenger, botActions, botSettings } from './bot/index.js';
 import { createAdminRouter } from './admin.js';
 import { mountLegal } from './legal.js';
 
@@ -108,7 +108,7 @@ async function main() {
   app.use(createAdminRouter({
     secret: config.mcpSecret,
     sessionKey: Buffer.from(config.tokenEncKey, 'hex'),
-    store: botStore, messenger: botMessenger, actions: botActions, listPages,
+    store: botStore, messenger: botMessenger, actions: botActions, settings: botSettings, listPages,
     appId: config.fbAppId,
     tzOffsetMinutes: config.bot.tzOffsetMinutes, dailyCostUsd: config.bot.dailyCostUsd,
   }));

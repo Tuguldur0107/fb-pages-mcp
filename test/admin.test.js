@@ -4,6 +4,7 @@ import express from 'express';
 
 import { createAdminRouter } from '../src/admin.js';
 import { createBotActions } from '../src/bot/actions.js';
+import { createSettings } from '../src/bot/settings.js';
 
 function fakes() {
   const now = new Date();
@@ -17,6 +18,9 @@ function fakes() {
     async dailyUsage() { return [{ day: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10), model: 'claude-haiku-5-5', input_tokens: 1000, output_tokens: 500 }]; },
     async listEvents({ resolved }) { return resolved ? [] : [{ id: 7, conversation_id: 1, kind: 'unknown', question: 'Ажлын цаг <x>?', detail: 'алга', created_at: now, page_name: 'Chipmo' }]; },
     async resolveEvent(id) { calls.push(['resolve', id]); return true; },
+    saved: new Map(),
+    async getSetting(k) { return this.saved.get(k) ?? null; },
+    async setSetting(k, v) { this.saved.set(k, v); calls.push(['setting', k]); },
     async listConversations() { return [{ ...conv, page_name: 'Chipmo', last_message: 'hi <b>' }]; },
     async getConversation(id) { return id === 1 ? conv : null; },
     async recentMessages() { return msgs; },
@@ -32,7 +36,7 @@ function fakes() {
     async recentThreads() { return [{ updated_time: now.toISOString(), psid: '555', name: 'Bat', owner_app_id: '999' }]; },
     async setIceBreakers(pageId, qs) { calls.push(['ice', pageId, qs]); },
     async takeThreadControl(pageId, psid) { calls.push(['take', pageId, psid]); },
-    async subscribePage(pageId) { calls.push(['sub', pageId]); },
+    async subscribePage(pageId, opts = {}) { calls.push(['sub', pageId, !!opts.feed]); },
   };
   const actions = createBotActions({ store, messenger, pauseHours: 24 });
   return { store, messenger, actions, calls };
@@ -41,7 +45,7 @@ function fakes() {
 async function start() {
   const f = fakes();
   const app = express();
-  app.use(createAdminRouter({ secret: 's3cret', sessionKey: Buffer.alloc(32, 7), ...f, listPages: async () => [{ id: 'P1', name: 'Chipmo' }], appId: '111' }));
+  app.use(createAdminRouter({ secret: 's3cret', sessionKey: Buffer.alloc(32, 7), ...f, settings: createSettings({ store: f.store, env: {} }), brandForPage: (id) => (id === 'P1' ? { priceOffer: true } : null), listPages: async () => [{ id: 'P1', name: 'Chipmo' }], appId: '111' }));
   const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   const post = (path, body, cookie, origin = base) => fetch(base + path, {
@@ -135,5 +139,25 @@ test('admin questions page, overview charts and the new layout', async () => {
     const inbox = await (await t.get('/admin/c/1', sess)).text();
     assert.ok(inbox.includes('inbox has-conv') && inbox.includes('hi &lt;b&gt;'));
     assert.equal((await t.get('/admin/c/99', sess)).status, 404);
+  } finally { t.server.close(); }
+});
+
+test('admin auto replies: shows the settings, saves them and subscribes the page to comments', async () => {
+  const t = await start();
+  try {
+    const sess = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
+    const html = await (await t.get('/admin/auto', sess)).text();
+    assert.ok(html.includes('chipmo-une-sanal-11.png') && html.includes('Comment to message'));
+    const body = new URLSearchParams([['firstMessage', 'on'], ['comments', 'on'], ['images', '1'], ['images', '4'], ['frequencyDays', '3'], ['keywords', 'үнэ, <b>'], ['commentText', 'Сайн уу'], ['commentButton', 'Үнэ']]);
+    const r = await fetch(`${t.base}/admin/auto`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: t.base, cookie: sess }, body: body.toString() });
+    assert.match(r.headers.get('location'), /^\/admin\/auto\?ok=/);
+    const v = t.store.saved.get('auto_reply');
+    assert.deepEqual([v.firstMessage, v.comments, v.images, v.frequencyDays, v.keywords], [true, true, [1, 4], 3, ['үнэ', '<b>']]);
+    assert.deepEqual(t.calls.at(-1), ['sub', 'P1', true]);
+    const again = await (await t.get('/admin/auto', sess)).text();
+    assert.ok(again.includes('үнэ, &lt;b&gt;'), 'keywords are escaped');
+    const off = await fetch(`${t.base}/admin/auto`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: t.base, cookie: sess }, body: 'frequencyDays=7' });
+    assert.equal(off.status, 303);
+    assert.deepEqual([t.store.saved.get('auto_reply').firstMessage, t.store.saved.get('auto_reply').comments, t.store.saved.get('auto_reply').images], [false, false, []]);
   } finally { t.server.close(); }
 });

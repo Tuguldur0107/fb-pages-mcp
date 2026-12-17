@@ -16,7 +16,7 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
   const { handleEvent } = await import('../src/bot/handler.js');
   const { brandForPage } = await import('../src/bot/brands.js');
   try {
-    await pool.query('DROP TABLE IF EXISTS bot_messages, bot_leads, bot_assets, bot_conversations, jobs, pages CASCADE');
+    await pool.query('DROP TABLE IF EXISTS bot_messages, bot_leads, bot_assets, bot_events, bot_settings, bot_comment_replies, bot_conversations, jobs, pages CASCADE');
     await migrate();
     await migrate(); // idempotent
     const PAGE = '103941191433888';
@@ -70,6 +70,16 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
     assert.equal(await store.resolveEvent(evs[0].id), true);
     assert.equal((await store.listEvents({ kinds: ['handoff'], resolved: true })).length, 1);
     assert.equal(await store.hasEventSince('handoff', new Date(Date.now() - 3600_000)), true);
+    await store.setSetting('auto_reply', { comments: true, images: [1, 2] });
+    await store.setSetting('auto_reply', { comments: false, images: [3] });
+    assert.deepEqual(await store.getSetting('auto_reply'), { comments: false, images: [3] });
+    assert.equal(await store.getSetting('nope'), null);
+    const cr = { commentId: 'C1', pageId: '103941191433888', postId: 'P_1', fromId: 'F1', psid: 'PS1' };
+    assert.equal(await store.commentReplied(cr), false);
+    assert.equal(await store.saveCommentReply(cr), true);
+    assert.equal(await store.saveCommentReply(cr), false);
+    assert.equal(await store.commentReplied({ ...cr, commentId: 'C2' }), true, 'same person, same post');
+    assert.equal(await store.commentReplied({ ...cr, commentId: 'C3', postId: 'P_2' }), false);
     const usage = await store.usageByModel(new Date(Date.now() - 3600_000));
     assert.ok(usage.length >= 1 && typeof usage[0].input_tokens === 'number' && usage[0].calls >= 1, JSON.stringify(usage));
     // privacy request: delete everything about this customer
