@@ -174,11 +174,39 @@ export function createPgStore(pool) {
       );
       return r.rowCount === 1;
     },
-    async listLeads({ brand, limit }) {
+    async listLeads({ brand = null, status = null, limit = 500 }) {
       const { rows } = await pool.query(
-        `SELECT id::int AS id, page_id, psid, brand, name, phone, company, need, created_at FROM bot_leads
-         WHERE ($1::text IS NULL OR brand=$1) ORDER BY id DESC LIMIT $2`,
-        [brand || null, limit],
+        `SELECT l.id::int AS id, l.page_id, l.psid, l.brand, l.name, l.phone, l.company, l.need, l.status, l.value_mnt::float AS value_mnt,
+                l.note, l.created_at, l.updated_at, c.id::int AS conversation_id
+         FROM bot_leads l LEFT JOIN bot_conversations c ON c.page_id=l.page_id AND c.psid=l.psid
+         WHERE ($1::text IS NULL OR l.brand=$1) AND ($2::text IS NULL OR l.status=$2) ORDER BY l.id DESC LIMIT $3`,
+        [brand, status, limit],
+      );
+      return rows;
+    },
+    async updateLead(id, { status, valueMnt, note }) {
+      const r = await pool.query(
+        `UPDATE bot_leads SET status=$2, value_mnt=$3, note=$4, updated_at=now() WHERE id=$1`,
+        [id, status, valueMnt ?? null, note ?? null],
+      );
+      return r.rowCount === 1;
+    },
+    /** Lead counts per status, and the value of won deals. */
+    async leadFunnel(brand = null) {
+      const { rows } = await pool.query(
+        `SELECT status, count(*)::int AS n, coalesce(sum(value_mnt),0)::float AS value FROM bot_leads
+         WHERE ($1::text IS NULL OR brand=$1) GROUP BY status`,
+        [brand],
+      );
+      return rows;
+    },
+    /** Handoffs since a time and when staff first answered each (null = still waiting). */
+    async handoffAnswers(since) {
+      const { rows } = await pool.query(
+        `SELECT e.conversation_id::int AS conversation_id, e.created_at AS asked,
+                (SELECT min(m.created_at) FROM bot_messages m WHERE m.conversation_id=e.conversation_id AND m.role='staff' AND m.created_at > e.created_at) AS answered
+         FROM bot_events e WHERE e.kind IN ('handoff','cap') AND e.conversation_id IS NOT NULL AND e.created_at > $1 ORDER BY e.created_at`,
+        [since],
       );
       return rows;
     },

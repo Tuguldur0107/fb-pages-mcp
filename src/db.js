@@ -64,6 +64,11 @@ export async function migrate() {
       need        TEXT,
       created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    -- Sales pipeline on leads
+    ALTER TABLE bot_leads ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'new';  -- new | contacted | quoted | won | lost
+    ALTER TABLE bot_leads ADD COLUMN IF NOT EXISTS value_mnt BIGINT;
+    ALTER TABLE bot_leads ADD COLUMN IF NOT EXISTS note TEXT;
+    ALTER TABLE bot_leads ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
     -- Things the bot could not handle (handoffs, unknown questions, caps), for the dashboard.
     CREATE TABLE IF NOT EXISTS bot_events (
       id               BIGSERIAL PRIMARY KEY,
