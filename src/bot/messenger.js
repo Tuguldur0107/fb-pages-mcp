@@ -66,6 +66,21 @@ export function createMessenger({ graphVersion, getPageToken, store, fetchImpl =
      * Latest Messenger threads of the Page and which app controls each one (conversation routing).
      * A thread controlled by another app never reaches this app's webhook.
      */
+    /** Newest comments (and replies) on the Page's latest posts and reels, flattened. */
+    async recentComments(pageId, { posts = 10, perPost = 25 } = {}) {
+      const data = await req(pageId, 'GET', `${pageId}/posts`, { query: {
+        limit: String(posts),
+        fields: `id,comments.order(reverse_chronological).limit(${perPost}){id,message,created_time,from{id},parent{id}}`,
+      } });
+      const out = [];
+      for (const post of data.data || []) {
+        for (const c of post.comments?.data || []) {
+          out.push({ comment_id: String(c.id), post_id: String(post.id), parent_id: c.parent?.id ? String(c.parent.id) : null,
+            from_id: c.from?.id ? String(c.from.id) : null, text: String(c.message || '').trim(), created_time: c.created_time });
+        }
+      }
+      return out;
+    },
     async recentThreads(pageId, limit = 3) {
       const conv = await req(pageId, 'GET', `${pageId}/conversations`, {
         query: { platform: 'messenger', fields: 'participants,updated_time', limit: String(limit) },
