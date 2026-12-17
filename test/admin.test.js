@@ -12,6 +12,7 @@ function fakes() {
   const calls = [];
   const store = {
     async stats() { return { user_messages: 1, bot_messages: 1, staff_messages: 0, ai_calls: 1, input_tokens: 10, output_tokens: 5, leads: 1, active_conversations: 1, human_conversations: 0 }; },
+    async usageByModel() { return [{ model: 'claude-haiku-5-5', calls: 3, input_tokens: 1000000, output_tokens: 200000 }, { model: 'claude-sonnet-5-5', calls: 1, input_tokens: 10000, output_tokens: 1000 }]; },
     async daily() { return [{ day: '2026-12-17', user_messages: 1, bot_messages: 1, ai_calls: 1 }]; },
     async listConversations() { return [{ ...conv, page_name: 'Chipmo', last_message: 'hi <b>' }]; },
     async getConversation(id) { return id === 1 ? conv : null; },
@@ -64,6 +65,8 @@ test('admin requires login and accepts only the right secret', async () => {
     const html = await home.text();
     assert.ok(html.includes('Өнөөдөр'));
     assert.ok(html.includes('hi &lt;b&gt;'), 'customer text is escaped');
+    assert.ok(html.includes('claude-haiku-5-5') && html.includes('$0.2000'), 'haiku: 1M in x $0.10 + 0.2M out x $0.50');
+    assert.ok(html.includes('$0.0300'), 'sonnet: 10k in x $2 + 1k out x $10');
     assert.equal((await t.get('/admin', 'admin_session=123.forged')).status, 303);
   } finally { t.server.close(); }
 });

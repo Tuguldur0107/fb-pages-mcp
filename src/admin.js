@@ -3,6 +3,7 @@
 // POST forms are protected by SameSite=Strict cookies plus an Origin/Referer check.
 import crypto from 'node:crypto';
 import express from 'express';
+import { costUsd } from './bot/pricing.js';
 
 const SESSION_HOURS = 12;
 const COOKIE = 'admin_session';
@@ -106,17 +107,35 @@ export function createAdminRouter(deps) {
   r.get('/admin', wrap(async (req, res) => {
     const startOfDay = new Date(Date.now() + tzOffsetMinutes * 60_000); startOfDay.setUTCHours(0, 0, 0, 0);
     const since = new Date(startOfDay.getTime() - tzOffsetMinutes * 60_000);
-    const [today, daily, recent] = await Promise.all([store.stats(since), store.daily(7, tzOffsetMinutes), store.listConversations({ limit: 8 })]);
+    const monthAgo = new Date(Date.now() - 30 * 24 * 3600_000);
+    const [today, daily, recent, usageToday, usage30] = await Promise.all([
+      store.stats(since), store.daily(7, tzOffsetMinutes), store.listConversations({ limit: 8 }),
+      store.usageByModel(since), store.usageByModel(monthAgo),
+    ]);
     const s = (label, v) => `<div class="stat"><span class="muted">${label}</span><b>${esc(v)}</b></div>`;
     res.send(layout('Тойм', `${flash(req.query)}
       <h2>Өнөөдөр</h2><div class="grid">
       ${s('Харилцагчийн мессеж', today.user_messages)}${s('Ботын хариулт', today.bot_messages)}${s('Ажилтны хариулт', today.staff_messages)}
       ${s('Идэвхтэй чат', today.active_conversations)}${s('Шинэ лид', today.leads)}${s('Ажилтанд шилжсэн чат', today.human_conversations)}
       ${s('AI дуудлага', today.ai_calls)}${s('AI токен (орох / гарах)', `${today.input_tokens} / ${today.output_tokens}`)}</div>
-      <div class="card" style="margin-top:14px"><h3>Сүүлийн 7 хоног</h3><table><tr><th>Өдөр</th><th>Харилцагч</th><th>Бот</th><th>AI дуудлага</th></tr>
+      <div class="card" style="margin-top:14px"><h3>AI токен, загвараар</h3>${usageTable('Өнөөдөр', usageToday)}${usageTable('Сүүлийн 30 хоног', usage30)}
+      <p class="muted">Зардал нь Anthropic-ийн жагсаалтын үнээр тооцсон ойролцоо дүн (USD). Үнэ өөрчлөгдвөл BOT_MODEL_PRICES-ээр засна.</p></div>
+      <div class="card"><h3>Сүүлийн 7 хоног</h3><table><tr><th>Өдөр</th><th>Харилцагч</th><th>Бот</th><th>AI дуудлага</th></tr>
       ${daily.map((d) => `<tr><td>${esc(d.day)}</td><td>${d.user_messages}</td><td>${d.bot_messages}</td><td>${d.ai_calls}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Мессеж алга</td></tr>'}</table></div>
       <div class="card"><h3>Сүүлийн чатууд</h3>${convTable(recent)}<p><a href="/admin/conversations">Бүгдийг харах</a></p></div>`));
   }));
+
+  const usageTable = (title, rows) => {
+    let total = 0; let unknown = false;
+    const body = rows.map((u) => {
+      const c = costUsd(u.model, u.input_tokens, u.output_tokens);
+      if (c === null) unknown = true; else total += c;
+      return `<tr><td>${esc(u.model)}</td><td>${u.calls}</td><td>${u.input_tokens.toLocaleString('en-US')}</td><td>${u.output_tokens.toLocaleString('en-US')}</td><td>${c === null ? '?' : `$${c.toFixed(4)}`}</td></tr>`;
+    }).join('');
+    return `<h4>${esc(title)}</h4><table><tr><th>Загвар</th><th>Дуудлага</th><th>Орох токен</th><th>Гарах токен</th><th>Зардал</th></tr>
+      ${body || '<tr><td colspan="5" class="muted">Хэрэглээ алга</td></tr>'}
+      ${rows.length ? `<tr><td><b>Нийт</b></td><td>${rows.reduce((a, u) => a + u.calls, 0)}</td><td></td><td></td><td><b>$${total.toFixed(4)}${unknown ? '+' : ''}</b></td></tr>` : ''}</table>`;
+  };
 
   const convTable = (rows) => `<table><tr><th>Пэйж</th><th>Төлөв</th><th>Сүүлийн мессеж</th><th>Шинэчлэгдсэн</th></tr>
     ${rows.map((c) => `<tr><td>${esc(c.page_name || c.page_id)}</td><td>${statusPill(c)}</td>
