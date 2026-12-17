@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { costUsd } from './bot/pricing.js';
 import { brandForPage } from './bot/brands.js';
-import { PRICE_IMAGE_COUNT } from './bot/settings.js';
+import { PRICE_IMAGE_COUNT, ICE_ANSWER_DRAFTS, getIceAnswers, saveIceAnswers } from './bot/settings.js';
 import { esc, fmtTime, ago, icon, layout, bare, flash, empty, kpi, avatar, barChart, legend } from './admin/ui.js';
 
 export { barChart } from './admin/ui.js';
@@ -350,6 +350,11 @@ export function createAdminRouter(deps) {
       messenger.recentThreads(cur.id, 10).catch((e) => ({ error: e.message })),
     ]);
     const ice = (d.messenger_profile?.ice_breakers?.[0]?.call_to_actions || []).map((x) => x.question);
+    const saved = await getIceAnswers(store, cur.id);
+    // Saved answers follow the questions by position; with nothing saved yet, offer drafts for known questions.
+    const drafts = !saved.length && ice.some((q) => ICE_ANSWER_DRAFTS[q]);
+    const answers = saved.length ? ice.map((q, i) => (saved[i]?.question === q ? saved[i] : saved.find((a) => a.question === q) || {}))
+      : ice.map((q) => ICE_ANSWER_DRAFTS[q] || {});
     const ours = (d.subscribed_apps || []).some((a) => a.name === 'pages-mcp' || String(a.id || '') === String(appId));
     const owner = (th) => (th.owner_error ? `<span class="muted">${esc(th.owner_error)}</span>`
       : !th.owner_app_id ? '<span class="pill plain">Пэйжийн inbox</span>' : th.owner_app_id === String(appId) ? '<span class="pill good">Манай бот</span>' : `<span class="pill human">Өөр апп ${esc(th.owner_app_id)}</span>`);
@@ -362,18 +367,30 @@ export function createAdminRouter(deps) {
         <div class="card"><h3>Сүүлийн чатыг хэн барьж байна</h3>${threads.error ? `<p class="muted">${esc(threads.error)}</p>` : threads.length ? `<div class="tbl"><table><tr><th>Харилцагч</th><th>Шинэчлэгдсэн</th><th>Удирдаж буй</th><th></th></tr>
         ${threads.map((th) => `<tr><td>${esc(th.name || '')}</td><td class="muted">${esc(rel(th.updated_time))}</td><td>${owner(th)}</td>
           <td>${th.psid && th.owner_app_id && th.owner_app_id !== String(appId) ? `<form class="inline" method="post" action="/admin/pages/${esc(cur.id)}/take"><input type="hidden" name="psid" value="${esc(th.psid)}"><button class="sec">Бот руу</button></form>` : ''}</td></tr>`).join('')}</table></div>` : empty(icon.chat, 'Чат алга')}</div>
-        <div class="card"><h3>Санал болгох асуултууд</h3><p class="muted" style="margin-top:-6px">Шинэ чат нээсэн хүнд харагдана. 4 хүртэл, тус бүр 80 тэмдэгт. Хоосон орхивол устна.</p>
-          <form method="post" action="/admin/pages/${esc(cur.id)}/ice" class="stack">${[0, 1, 2, 3].map((i) => `<input name="q${i}" maxlength="80" value="${esc(ice[i] || '')}" placeholder="Асуулт ${i + 1}">`).join('')}<div><button>Хадгалах</button></div></form></div>
+        <div class="card"><h3>Санал болгох асуултууд</h3><p class="muted" style="margin-top:-6px">Шинэ чат нээсэн хүнд харагдана. 4 хүртэл, тус бүр 80 тэмдэгт. Асуултыг хоосон орхивол устна.
+          Хариултыг бичвэл хүн тухайн асуултыг дарахад бот яг тэр хариултыг AI-гүйгээр илгээнэ; хоосон бол AI хариулна.</p>
+          ${drafts ? '<div class="note" style="margin-bottom:12px">Хариултуудыг мэдлэгийн сангаас ноорог болгон бөглөлөө. Засаад "Хадгалах" дарахад идэвхжинэ.</div>' : ''}
+          <form method="post" action="/admin/pages/${esc(cur.id)}/ice" class="stack">${[0, 1, 2, 3].map((i) => `<div class="stack" style="border:1px solid var(--border);border-radius:10px;padding:12px">
+            <input name="q${i}" maxlength="80" value="${esc(ice[i] || '')}" placeholder="Асуулт ${i + 1}" aria-label="Асуулт ${i + 1}">
+            <textarea name="a${i}" rows="5" maxlength="1000" placeholder="Тогтмол хариулт (хоосон бол AI хариулна)" aria-label="Хариулт ${i + 1}">${esc(answers[i]?.text || '')}</textarea>
+            ${brandOf(cur.id)?.priceOffer ? `<label class="row muted" style="gap:8px;cursor:pointer"><input type="checkbox" name="img${i}" style="width:auto"${answers[i]?.images ? ' checked' : ''}>Үнийн саналын зургуудыг хамт илгээх</label>` : ''}</div>`).join('')}
+            <div><button>Хадгалах</button></div></form></div>
       </div></div>`, { active: 'pages' });
   }));
 
   const pageGuard = async (id) => (await listPages()).find((p) => p.id === id);
   r.post('/admin/pages/:id/ice', wrap(async (req, res) => {
     const p = await pageGuard(req.params.id); if (!p) return res.status(404).end();
-    const qs = [0, 1, 2, 3].map((i) => String(req.body[`q${i}`] || '').trim()).filter(Boolean);
+    const rows = [0, 1, 2, 3].map((i) => ({ question: String(req.body[`q${i}`] || '').trim(), text: String(req.body[`a${i}`] || '').trim(), images: req.body[`img${i}`] === 'on' }))
+      .filter((x) => x.question);
+    const qs = rows.map((x) => x.question);
     if (qs.some((q) => q.length > 80)) return back(res, `/admin/pages?page=${p.id}`, 'err', 'Асуулт 80 тэмдэгтээс хэтэрсэн байна.');
+    if (rows.some((x) => x.text.length > 1000)) return back(res, `/admin/pages?page=${p.id}`, 'err', 'Хариулт 1000 тэмдэгтээс хэтэрсэн байна.');
     try { await messenger.setIceBreakers(p.id, qs); } catch (e) { return back(res, `/admin/pages?page=${p.id}`, 'err', e.message); }
-    return back(res, `/admin/pages?page=${p.id}`, 'ok', 'Асуултуудыг хадгаллаа.');
+    // The n-th question is sent as payload ICE_n, so answers are saved in the same order.
+    await saveIceAnswers(store, p.id, rows);
+    const n = rows.filter((x) => x.text).length;
+    return back(res, `/admin/pages?page=${p.id}`, 'ok', `Асуултуудыг хадгаллаа${n ? `, ${n} тогтмол хариулттай` : ''}.`);
   }));
   r.post('/admin/pages/:id/take', wrap(async (req, res) => {
     const p = await pageGuard(req.params.id); if (!p) return res.status(404).end();

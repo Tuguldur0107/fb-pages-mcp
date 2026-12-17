@@ -84,3 +84,25 @@ test('first message images can be turned off, and no images are sent when none a
   await handleEvent({ type: 'message', page_id: CHIPMO, psid: 'U1', mid: 'm1', text: 'hi' }, none);
   assert.equal(none.messenger.sent.filter((x) => x.type === 'image').length, 0);
 });
+
+test('suggested question with a saved answer: sent as written with images, no AI call; empty answer falls back to AI', async () => {
+  const d = deps([{ text: 'AI хариулт' }], { firstMessage: false });
+  d.store.s.settings.set(`ice_answers:${CHIPMO}`, [{ question: 'Үнэ?', text: 'Багцын үнэ ...', images: true }, { question: 'Демо?', text: '', images: false }]);
+  const r = await handleEvent({ type: 'message', page_id: CHIPMO, psid: 'U1', mid: 'm1', text: 'Үнэ?', payload: 'ICE_1' }, d);
+  assert.equal(r.fixedAnswer, 1);
+  assert.equal(d.llm.calls.length, 0);
+  assert.deepEqual(d.messenger.sent[0], { type: 'text', psid: 'U1', text: 'Багцын үнэ ...' });
+  assert.equal(r.imagesSent, 11);
+  const r2 = await handleEvent({ type: 'message', page_id: CHIPMO, psid: 'U1', mid: 'm2', text: 'Демо?', payload: 'ICE_2' }, d);
+  assert.equal(r2.fixedAnswer, undefined);
+  assert.equal(d.llm.calls.length, 1);
+});
+
+test('webhook keeps postback and quick-reply payloads', () => {
+  const evs = extractEvents({ object: 'page', entry: [{ id: CHIPMO, messaging: [
+    { sender: { id: 'U1' }, recipient: { id: CHIPMO }, timestamp: 1, postback: { mid: 'pb1', title: 'Үнэ?', payload: 'ICE_1' } },
+    { sender: { id: 'U2' }, recipient: { id: CHIPMO }, timestamp: 2, message: { mid: 'm2', text: 'Үнийн санал авах', quick_reply: { payload: 'PRICE_OFFER' } } },
+    { sender: { id: 'U3' }, recipient: { id: CHIPMO }, timestamp: 3, message: { mid: 'm3', text: 'hi' } },
+  ] }] });
+  assert.deepEqual(evs.map((e) => e.payload), ['ICE_1', 'PRICE_OFFER', undefined]);
+});

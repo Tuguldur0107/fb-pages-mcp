@@ -62,3 +62,40 @@ export function createSettings({ store, ttlMs = 15_000, env = process.env }) {
     },
   };
 }
+
+// ---------- Fixed answers to the Page's suggested questions (ice breakers) ----------
+// Drafts shown in /admin for Chipmo's questions; they take effect only once someone saves them.
+export const ICE_ANSWER_DRAFTS = {
+  'RFID системийн үнэ хэд вэ?': {
+    text: 'Манай RFID систем 3 багцтай (2,500 бараа, 1 салбараар тооцсон):\n• Эхлэл: 3,050,000₮ (эхний сарын программ багтсан)\n• Стандарт: 10,570,000₮ + программ 250,000₮/сар\n• Бүрэн: 23,100,000₮ + программ 250,000₮/сар\nДэлгэрэнгүй үнийн саналыг доор зургаар илгээлээ. Эцсийн үнийг танай барааны тоогоор гаргана, утасны дугаараа үлдээвэл менежер холбогдоно.',
+    images: true,
+  },
+  'RFID тооллого ямар ашигтай вэ?': {
+    text: 'RFID-ээр хэдэн зуун барааг нэг дор, хайрцгийг задлахгүй уншина. Гар тооллогын нарийвчлал ойролцоогоор 65-75% байдаг бол RFID-ээр 95%-иас дээш болж, 2 өдрийн тооллого 30 минут орчим болж богиносдог. Тооллогын үеэр дэлгүүрээ хаах шаардлагагүй, шилжүүлсэн бараа бүрэн ирсэн эсэхийг ч шууд шалгана. Танайх дэлгүүр, агуулах, эсвэл үндсэн хөрөнгийн бүртгэлд ашиглах уу?',
+    images: false,
+  },
+  'Манай программтай холбогдох уу?': {
+    text: 'Тийм. Chipmo-ийн RFID төхөөрөмжийг одоо ашиглаж буй системтэйгээ хамт ашиглаж болно. Түнш системүүд: SmartERP (Смарт Ложик), Odoo ERP (Asterisk Technologies), Cloud ERP (Artlab), SAP (Orchard). Систем байхгүй бол манай Bizpro программ (250,000₮/сар) бүх ажлыг нэг дор бүртгэнэ. Та ямар программ ашигладаг вэ?',
+    images: false,
+  },
+  'Демо үзэж болох уу?': {
+    text: 'Болно! Танай бараан дээр шошго, уншигч, программыг 30 минутад ажиллуулж үзүүлнэ. Нэр, утасны дугаар, байгууллагынхаа нэрийг үлдээгээрэй, менежер холбогдож цаг тохирно.',
+    images: false,
+  },
+};
+
+export const normalizeIceAnswers = (list) => (Array.isArray(list) ? list : []).slice(0, 4).map((a) => ({
+  question: String(a?.question || '').trim().slice(0, 80),
+  text: String(a?.text || '').trim().slice(0, 1000),
+  images: a?.images === true || a?.images === 'on' || a?.images === 'true',
+}));
+
+/** Saved answers for a page, in ice-breaker order (payload ICE_1..ICE_4). */
+export async function getIceAnswers(store, pageId) {
+  return normalizeIceAnswers(await store.getSetting(`ice_answers:${pageId}`).catch(() => null));
+}
+export async function saveIceAnswers(store, pageId, list) {
+  const v = normalizeIceAnswers(list);
+  await store.setSetting(`ice_answers:${pageId}`, v);
+  return v;
+}

@@ -92,12 +92,14 @@ test('admin actions: reply pauses the bot, cross-site POST is refused, CSV is sa
     await t.post('/admin/pages/P1/take', { psid: '555' }, sess);
     assert.deepEqual(t.calls.at(-1), ['take', 'P1', '555']);
     assert.equal((await t.post('/admin/pages/OTHER/take', { psid: '555' }, sess)).status, 404);
-    await t.post('/admin/pages/P1/ice', { q0: 'A?', q1: '', q2: 'B?' }, sess);
-    assert.deepEqual(t.calls.at(-1), ['ice', 'P1', ['A?', 'B?']]);
+    await t.post('/admin/pages/P1/ice', { q0: 'A?', a0: 'Хариулт A', img0: 'on', q1: '', a1: 'lost', q2: 'B?', a2: '' }, sess);
+    assert.deepEqual(t.calls.findLast((c) => c[0] === 'ice'), ['ice', 'P1', ['A?', 'B?']]);
+    assert.deepEqual(t.store.saved.get('ice_answers:P1'), [{ question: 'A?', text: 'Хариулт A', images: true }, { question: 'B?', text: '', images: false }]);
     const csv = await (await t.get('/admin/leads?format=csv', sess)).text();
     assert.ok(csv.includes(`"'=HYPERLINK(""x"")"`), 'formula is neutralised');
     const pages = await (await t.get('/admin/pages', sess)).text();
     assert.ok(pages.includes('Өөр апп 999'));
+    assert.ok(pages.includes('name="a0"'), 'answer boxes are shown');
   } finally { t.server.close(); }
 });
 

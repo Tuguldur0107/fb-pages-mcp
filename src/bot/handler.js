@@ -1,7 +1,7 @@
 // Processes one queued Messenger event (a bot_reply job payload).
 import path from 'node:path';
 import { costUsd } from './pricing.js';
-import { defaultAutoReply, commentMatches } from './settings.js';
+import { defaultAutoReply, commentMatches, getIceAnswers } from './settings.js';
 
 export const PRICE_OFFER_MARKER = '[Үнийн саналын 11 зураг илгээсэн]';
 export const COMMENT_OFFER_MARKER = '[Коммент: үнийн санал санал болгосон]';
@@ -22,6 +22,18 @@ export async function costSince(store, since) {
 export function priceOfferFiles(assetsDir, which = null) {
   const nums = Array.isArray(which) ? which : Array.from({ length: 11 }, (_, i) => i + 1);
   return nums.map((n) => path.join(assetsDir, 'bizpro', `chipmo-une-sanal-${String(n).padStart(2, '0')}.png`));
+}
+
+async function sendOffer(deps, ev, conv, files, who) {
+  let sent = 0;
+  try {
+    for (const f of files) { await deps.messenger.sendImageFile(ev.page_id, ev.psid, f); sent++; }
+  } catch (e) {
+    console.error('[bot] price offer images failed after', sent, e.message);
+    await deps.notify.send(`⚠️ Үнийн саналын зураг илгээж чадсангүй (${who}), ${sent}/${files.length} явсан: ${e.message}`);
+  }
+  if (sent) await deps.store.addMessage(conv.id, 'system', PRICE_OFFER_MARKER);
+  return sent;
 }
 
 async function autoReplySettings(deps) {
@@ -129,6 +141,20 @@ export async function handleEvent(ev, deps) {
     || (await store.hasMessageSince(conv.id, 'system', COMMENT_OFFER_MARKER, weekAgo));
   const autoOffer = !!(cfg.firstMessage && brand.priceOffer && offerFiles.length && firstContact
     && !(await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, weekAgo)));
+  // A tap on a suggested question with a saved fixed answer: send it as written, no AI call.
+  const ice = /^ICE_([1-4])$/.exec(ev.payload || '');
+  const fixed = ice && store.getSetting ? (await getIceAnswers(store, ev.page_id))[Number(ice[1]) - 1] : null;
+  if (fixed?.text) {
+    await deps.messenger.sendText(ev.page_id, ev.psid, fixed.text);
+    await store.addMessage(conv.id, 'assistant', fixed.text);
+    const result = { replied: true, fixedAnswer: Number(ice[1]) };
+    if ((fixed.images || autoOffer) && brand.priceOffer && offerFiles.length
+      && !(await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, weekAgo))) {
+      result.imagesSent = await sendOffer(deps, ev, conv, offerFiles, `${brand.name} · PSID ${ev.psid}`);
+    }
+    return result;
+  }
+
   const history = toHistory(await store.recentMessages(conv.id, deps.historyTurns));
   let system = deps.systemPromptFor(brand.key);
   if (autoOffer) system += `\n\nЭнэ бол харилцагчийн анхны мессеж. Таны хариултын дараа үнийн саналын ${offerFiles.length} зураг автоматаар илгээгдэнэ: хариултдаа үүнийг нэг өгүүлбэрээр дурд, send_price_offer дуудах шаардлагагүй.`;
@@ -153,15 +179,7 @@ export async function handleEvent(ev, deps) {
 
   if ((autoOffer || names.has('send_price_offer')) && brand.priceOffer) {
     if (!(await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, weekAgo))) {
-      let sent = 0;
-      try {
-        for (const f of offerFiles) { await deps.messenger.sendImageFile(ev.page_id, ev.psid, f); sent++; }
-      } catch (e) {
-        console.error('[bot] price offer images failed after', sent, e.message);
-        await notify.send(`⚠️ Үнийн саналын зураг илгээж чадсангүй (${who}), ${sent}/${offerFiles.length} явсан: ${e.message}`);
-      }
-      if (sent) await store.addMessage(conv.id, 'system', PRICE_OFFER_MARKER);
-      result.imagesSent = sent;
+      result.imagesSent = await sendOffer(deps, ev, conv, offerFiles, who);
     }
   }
 

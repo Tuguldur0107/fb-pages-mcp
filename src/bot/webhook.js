@@ -35,17 +35,20 @@ export function extractEvents(body) {
       if (String(ev.sender?.id) === pageId) continue;
       let text = '';
       let mid = null;
+      let payload = null;
       if (msg) {
         mid = msg.mid;
         text = (msg.text || '').trim();
+        payload = msg.quick_reply?.payload || null;
         if (!text && msg.sticker_id) continue; // likes / stickers need no reply
         if (!text && msg.attachments?.length) text = `[Хэрэглэгч ${msg.attachments.map((a) => a.type).join(', ')} илгээсэн]`;
       } else if (ev.postback) {
         mid = ev.postback.mid || `pb:${ev.sender?.id}:${ev.timestamp}`;
         text = ev.postback.title || ev.postback.payload || '';
+        payload = ev.postback.payload || null;
       }
       if (!mid || !text) continue;
-      out.push({ type: 'message', page_id: pageId, psid: String(ev.sender.id), mid, text, ts: ev.timestamp || null });
+      out.push({ type: 'message', page_id: pageId, psid: String(ev.sender.id), mid, text, ts: ev.timestamp || null, ...(payload ? { payload: String(payload) } : {}) });
     }
   }
   return out;
