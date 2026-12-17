@@ -48,3 +48,25 @@ test('checkPages logs who controls the latest threads', async () => {
   assert.ok(logs.some((l) => l.includes('t3: controlled by none (page inbox)')));
   assert.ok(!logs.some((l) => l.includes('psid')));
 });
+
+test('checkPages takes control only of threads owned by the named app on the named page', async () => {
+  const logs = [];
+  const taken = [];
+  const messenger = {
+    async diagnose() { return { subscribed_apps: [], messenger_profile: {} }; },
+    async recentThreads(pageId, limit) {
+      if (pageId !== '103941191433888') return [{ updated_time: 'x', psid: '9', owner_app_id: '940962528621484' }];
+      assert.equal(limit, 25);
+      return [
+        { updated_time: 't1', psid: '1', owner_app_id: '940962528621484' },
+        { updated_time: 't2', psid: '2', owner_app_id: '1705417237915981' },
+        { updated_time: 't3', psid: '3', owner_app_id: '' },
+        { updated_time: 't4', psid: '4', owner_app_id: '940962528621484' },
+      ];
+    },
+    async takeThreadControl(pageId, psid) { taken.push([pageId, psid]); },
+  };
+  await checkPages({ messenger, env: { FB_APP_ID: '1705417237915981', BOT_TAKE_THREADS_FROM: '{"103941191433888":"940962528621484"}' }, log: (l) => logs.push(l) });
+  assert.deepEqual(taken, [['103941191433888', '1'], ['103941191433888', '4']]);
+  assert.ok(logs.some((l) => l.includes('took control of 2 thread(s) from app 940962528621484')));
+});
