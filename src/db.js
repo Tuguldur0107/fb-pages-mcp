@@ -64,6 +64,28 @@ export async function migrate() {
       need        TEXT,
       created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    -- Dashboard staff accounts and what they did
+    CREATE TABLE IF NOT EXISTS admin_users (
+      id             BIGSERIAL PRIMARY KEY,
+      username       TEXT NOT NULL UNIQUE,
+      name           TEXT NOT NULL,
+      password_hash  TEXT NOT NULL,                -- scrypt:salt:hash
+      role           TEXT NOT NULL DEFAULT 'staff', -- owner | staff
+      active         BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+      last_login_at  TIMESTAMPTZ
+    );
+    CREATE TABLE IF NOT EXISTS admin_audit (
+      id          BIGSERIAL PRIMARY KEY,
+      user_id     BIGINT,                         -- 0 = owner login with MCP_SECRET
+      user_name   TEXT NOT NULL,
+      action      TEXT NOT NULL,
+      target      TEXT,
+      detail      TEXT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS admin_audit_time_idx ON admin_audit (created_at DESC);
+    ALTER TABLE bot_messages ADD COLUMN IF NOT EXISTS author TEXT;
     -- Sales pipeline on leads
     ALTER TABLE bot_leads ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'new';  -- new | contacted | quoted | won | lost
     ALTER TABLE bot_leads ADD COLUMN IF NOT EXISTS value_mnt BIGINT;

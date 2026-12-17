@@ -16,7 +16,7 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
   const { handleEvent } = await import('../src/bot/handler.js');
   const { brandForPage } = await import('../src/bot/brands.js');
   try {
-    await pool.query('DROP TABLE IF EXISTS bot_messages, bot_leads, bot_assets, bot_events, bot_settings, bot_comment_replies, bot_conversations, jobs, pages CASCADE');
+    await pool.query('DROP TABLE IF EXISTS bot_messages, bot_leads, bot_assets, bot_events, bot_settings, bot_comment_replies, admin_users, admin_audit, bot_conversations, jobs, pages CASCADE');
     await migrate();
     await migrate(); // idempotent
     const PAGE = '103941191433888';
@@ -89,6 +89,14 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
     const ha = await store.handoffAnswers(new Date(Date.now() - 3600_000));
     assert.equal(ha.length, 1);
     assert.equal(ha[0].answered, null);
+    const u = await store.createUser({ username: 'sukhbat', name: 'Сүхбат', role: 'staff', passwordHash: 'scrypt:a:b' });
+    assert.ok(u.id > 0);
+    assert.equal(await store.createUser({ username: 'sukhbat', name: 'X', role: 'staff', passwordHash: 'x' }), undefined, 'duplicate username');
+    assert.equal((await store.getUserForLogin('SUKHBAT')).password_hash, 'scrypt:a:b');
+    assert.equal(await store.updateUser(u.id, { active: false }), true);
+    assert.equal((await store.getUser(u.id)).active, false);
+    await store.audit({ userId: u.id, userName: 'Сүхбат', action: 'reply', target: 'chat 1', detail: 'hi' });
+    assert.equal((await store.listAudit({ userName: 'Сүхбат' }))[0].action, 'reply');
     const usage = await store.usageByModel(new Date(Date.now() - 3600_000));
     assert.ok(usage.length >= 1 && typeof usage[0].input_tokens === 'number' && usage[0].calls >= 1, JSON.stringify(usage));
     // privacy request: delete everything about this customer
