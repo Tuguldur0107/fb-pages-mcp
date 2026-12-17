@@ -7,7 +7,7 @@ import { buildMcpServer } from './mcp.js';
 import { startScheduler } from './scheduler.js';
 import { ensureMediaDir } from './media.js';
 import { signState, verifyState, safeEqual } from './crypto.js';
-import { exchangeCode, longLivedUserToken, fetchUserPages, fetchMe } from './graph.js';
+import { exchangeCode, longLivedUserToken, fetchUserPages, fetchMe, appSubscriptions, subscribeAppPage } from './graph.js';
 import { mountBot, botStore, botMessenger, botActions, botSettings, botNotify } from './bot/index.js';
 import { createAdminRouter } from './admin.js';
 import { mountLegal } from './legal.js';
@@ -111,6 +111,17 @@ async function main() {
     store: botStore, messenger: botMessenger, actions: botActions, settings: botSettings, notify: botNotify, listPages,
     appId: config.fbAppId,
     publicBase: config.baseUrl,
+    // The app's own Page-object webhook fields. "Хадгалах" with comments on adds "feed" here too.
+    appHooks: config.fbAppId && config.fbAppSecret && config.bot.verifyToken ? {
+      list: () => appSubscriptions(),
+      async addFeed(defaultCallback) {
+        const cur = (await appSubscriptions()).find((s) => s.object === 'page');
+        const fields = [...new Set([...(cur?.fields || []), 'feed'])];
+        const callbackUrl = cur?.callbackUrl || defaultCallback;
+        await subscribeAppPage({ callbackUrl, verifyToken: config.bot.verifyToken, fields });
+        return { callbackUrl, fields };
+      },
+    } : null,
     fbLogin: config.fbAppId && config.fbAppSecret ? {
       appId: config.fbAppId, graphVersion: config.graphVersion, configId: process.env.FB_LOGIN_CONFIG_ID || '',
       exchange: (code, redirectUri) => exchangeCode(code, redirectUri),

@@ -68,6 +68,9 @@ async function start() {
   const app = express();
   app.use(createAdminRouter({ secret: 's3cret', sessionKey: Buffer.alloc(32, 7), ...f, settings: createSettings({ store: f.store, env: {} }), notify: { async diagnose() { return { bot: '@ChipmoBot', chatId: '-55', error: 'Bad Request: chat not found', hint: 'нэмэгдээгүй <x>' }; }, lastResult: () => null, async send() { return false; } }, brandForPage: (id) => (id === 'P1' ? { priceOffer: true } : null), listPages: async () => [{ id: 'P1', name: 'Chipmo' }], appId: '111',
     publicBase: 'https://dash.example',
+    appHooks: { subs: [{ object: 'page', callbackUrl: 'https://dash.example/webhooks/messenger', fields: ['messages', 'messaging_postbacks'] }],
+      async list() { return this.subs; },
+      async addFeed(cb) { const p = this.subs[0]; p.fields = [...p.fields, 'feed']; f.calls.push(['app_feed', p.callbackUrl || cb]); return { callbackUrl: p.callbackUrl, fields: p.fields }; } },
     fbLogin: { appId: '111', graphVersion: 'v21.0',
       async exchange(code, redirectUri) { f.calls.push(['fb_exchange', code, redirectUri]); if (code === 'bad') throw new Error('expired'); return { access_token: `tok-${code}` }; },
       async me(token) { return token === 'tok-c1' ? { id: '9001', name: 'Дөлгөөн <b>' } : { id: '9002', name: 'Bat' }; } } }));
@@ -182,9 +185,14 @@ test('admin auto replies: shows the settings, saves them and subscribes the page
     assert.match(r.headers.get('location'), /^\/admin\/auto\?ok=/);
     const v = t.store.saved.get('auto_reply');
     assert.deepEqual([v.firstMessage, v.comments, v.attachments, v.commentAttachments, v.frequencyDays, v.keywords], [true, true, ['bizpro:4', 'file:1', 'bizpro:1'], ['bizpro:2'], 3, ['үнэ', '<b>']]);
-    assert.deepEqual(t.calls.at(-1), ['sub', 'P1', true]);
+    assert.deepEqual(t.calls.at(-1), ['app_feed', 'https://dash.example/webhooks/messenger'], 'saving with comments on adds feed to the app');
+    assert.ok(t.calls.some((c) => c[0] === 'sub' && c[1] === 'P1' && c[2] === true));
+    assert.match(decodeURIComponent(r.headers.get('location')), /Meta аппад коммент/);
     const again = await (await t.get('/admin/auto', sess)).text();
     assert.ok(again.includes('үнэ, &lt;b&gt;'), 'keywords are escaped');
+    assert.ok(again.includes('коммент (feed) холбогдсон') && !again.includes('form="appfeed"'));
+    assert.match((await t.post('/admin/auto/app-feed', {}, sess)).headers.get('location'), /ok=/);
+    assert.equal(t.calls.filter((c) => c[0] === 'app_feed').length, 1, 'not added twice');
     assert.ok(again.indexOf('value="bizpro:4"') < again.indexOf('value="file:1"') && again.includes('katalog.pdf'), 'saved order is shown');
     const off = await fetch(`${t.base}/admin/auto`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: t.base, cookie: sess }, body: 'frequencyDays=7' });
     assert.equal(off.status, 303);
