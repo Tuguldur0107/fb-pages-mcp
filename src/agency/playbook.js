@@ -60,7 +60,7 @@ export const ROLES = [
       'Higgsfield generate_video: анхдагч загвар magi_2, aspect_ratio 9:16, 5 секунд (нэг клип ойролцоогоор 12.5 кредит), generate_audio false. Үүсгэхийн өмнө estimate_video_cost-оор тооцно. Нэг reel-д 3-аас ихгүй клип.',
       'ElevenLabs creative_generate_speech: model eleven_v3, generations_count 1, монгол дуу хоолой (эмэгтэй: Ariunaa 18uJLPsGganM22ae3bs8, эрэгтэй: Sokoo ZY2eShwTXxMs91i4OIqr). Энэ бол реклам: анхдагчаар цоглог, эрч хүчтэй уншуулна. Өгүүлбэр бүрийн өмнө [excited] эсвэл [happy] tag тавьж, богино, анхаарлын тэмдэгтэй өгүүлбэрээр бичнэ, гол үгийг ТОМ үсгээр онцолно. Тайван, уйтгартай уншлага тэнцэхгүй. Брэнд, техникийн үгийг монголоор бичнэ (Чипмо, Ар-Эф-Ай-Ди), хадмалд нь Chipmo, RFID гэж үлдээнэ.',
       'Хөгжим: эрч хүчтэй, үг хэлгүй дэвсгэр хөгжим (ElevenLabs music, 12-30 сек) compose_video-ийн music_url-аар music_volume 0.12-0.18 хооронд нэмнэ. Кредитийг estimate_only-оор урьдчилж тооцно.',
-      'compose_video(video_url, voice_url, end_with_voice true, subtitles: өгүүлбэр бүрийн текст ба цаг, overlays: брэндийн лого дээд буланд, render_poster 9:16-ийн постерыг сүүлийн 2 секундэд төгсгөлийн карт болгон) хийнэ.',
+      'compose_video(video_url, voice_url, end_with_voice true, voice_speed 1.15 (рекламд арай хурдан; хадмалын цагийг дуу хоолойн үгийн цагийг 1.15-д хуваан тооцно), music_url, subtitles: өгүүлбэр бүрийн текст ба цаг, overlays: брэндийн лого дээд буланд, render_poster 9:16-ийн постерыг сүүлийн 2 секундэд төгсгөлийн карт болгон) хийнэ.',
       'video_frames-оор бичлэгээ шалгаад шүүмжлэгчид өгнө. Засвар хэрэгтэй бол эхлээд compose_video-г дахин хийнэ (кредитгүй); зөвхөн бичлэг өөрөө буруу үед дахин үүсгэнэ.',
     ],
   },

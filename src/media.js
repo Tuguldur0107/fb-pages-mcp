@@ -87,7 +87,7 @@ const POSITIONS = {
 export async function composeVideo({
   videoUrl, voiceUrl, musicUrl,
   originalVolume = 0, musicVolume = 0.15, fit9x16 = true, endWithVoice = false,
-  overlays = [],
+  overlays = [], voiceSpeed = 1,
 }) {
   await ensureMediaDir();
   const id = crypto.randomUUID();
@@ -107,9 +107,12 @@ export async function composeVideo({
     if (voiceUrl) {
       const a = path.join(tmp, 'voice');
       await download(voiceUrl, a);
-      if (endWithVoice) target = (await probe(a)).duration;
+      const speed = Math.min(1.5, Math.max(0.8, Number(voiceSpeed) || 1));
+      if (endWithVoice) target = (await probe(a)).duration / speed;
       inputs.push('-i', a);
-      filters.push(`[${idx}:a]aresample=48000,volume=1.0[voice]`);
+      // atempo speeds the voice up without raising its pitch.
+      const tempo = Math.abs(speed - 1) > 0.001 ? `,atempo=${speed.toFixed(3)}` : '';
+      filters.push(`[${idx}:a]aresample=48000${tempo},volume=1.0[voice]`);
       audioLabels.push('[voice]');
       idx += 1;
     }
@@ -117,7 +120,9 @@ export async function composeVideo({
       const m = path.join(tmp, 'music');
       await download(musicUrl, m);
       inputs.push('-stream_loop', '-1', '-i', m);
-      filters.push(`[${idx}:a]aresample=48000,volume=${musicVolume}[music]`);
+      // Music fades out over the last second so the clip doesn't end mid-beat.
+      const fadeAt = target ? Math.max(0, target - 1).toFixed(3) : null;
+      filters.push(`[${idx}:a]aresample=48000,volume=${musicVolume}${fadeAt ? `,afade=t=out:st=${fadeAt}:d=1` : ''}[music]`);
       audioLabels.push('[music]');
       idx += 1;
     }

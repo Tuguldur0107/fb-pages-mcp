@@ -134,6 +134,7 @@ export function buildMcpServer() {
       music_volume: z.number().min(0).max(2).optional().describe('Music volume under the voice (default 0.15)'),
       fit_9x16: z.boolean().optional().describe('Scale/pad to 1080x1920 (default true)'),
       end_with_voice: z.boolean().optional().describe('Loop/cut the video to the voiceover length instead of the video length (default false)'),
+      voice_speed: z.number().min(0.8).max(1.5).optional().describe('Speed the voiceover up (or down) without changing its pitch, e.g. 1.15 for a punchier ad read (default 1). Subtitle and overlay times are in the finished video, so divide the voiceover\'s word timings by this number.'),
       overlays: z.array(z.object({
         image_url: z.string().url().describe('PNG (transparent works) or JPG: logo, badge, end card'),
         position: z.enum(['top-left', 'top-center', 'top-right', 'center', 'bottom-left', 'bottom-center', 'bottom-right']).optional(),
@@ -167,6 +168,7 @@ export function buildMcpServer() {
         videoUrl: a.video_url, voiceUrl: a.voice_url, musicUrl: a.music_url,
         originalVolume: a.original_volume ?? 0, musicVolume: a.music_volume ?? 0.15,
         fit9x16: a.fit_9x16 ?? true, endWithVoice: a.end_with_voice ?? false,
+        voiceSpeed: a.voice_speed ?? 1,
         overlays: [...(a.overlays || []).map((o) => ({
           imageUrl: o.image_url, position: o.position, width: o.width, start: o.start, end: o.end, margin: o.margin,
         })), ...subOverlays],
