@@ -120,8 +120,13 @@ async function startAdmin() {
   const office = {
     rows: [{ agent: 'critic', status: 'working', task: 'Постер #1-г шалгаж байна <b>', note: null, progress: 60, draft_id: 1, updated_at: new Date() }],
     async list() { return this.rows; },
-    async log(limit, agent) { const rows = [{ agent: 'critic', status: 'done', task: 'Пост #0 тэнцсэн', created_at: new Date() }, { agent: 'copywriter', status: 'done', task: 'Caption <i>', created_at: new Date() }]; return agent ? rows.filter((r) => r.agent === agent) : rows; },
-    async doneCounts() { return { critic: 3 }; },
+    logs: [
+      { agent: 'critic', status: 'done', task: 'Постер #1 тэнцсэн <i>', note: '8/10', draft_id: 1, created_at: new Date() },
+      { agent: 'critic', status: 'working', task: 'Постер #1-г шалгаж байна', note: null, draft_id: null, created_at: new Date() },
+      { agent: 'composer', status: 'done', task: 'Постер #1 эвлүүлсэн', note: null, draft_id: null, created_at: new Date() },
+    ],
+    async log(limit, agent = null) { return this.logs.filter((x) => !agent || x.agent === agent).slice(0, limit); },
+    async doneCounts() { return { critic: { week: 3, month: 5, last_done_at: new Date() } }; },
   };
   const approvals = {
     async approve(id, v) { approveCalls.push(['approve', id, v]); return drafts.claim(id, v); },
@@ -160,12 +165,17 @@ test('admin: office board and approval queue (owner approves, staff cannot)', as
     for (const a of AGENTS) assert.ok(office.includes(a.name), a.name);
     assert.ok(office.includes('Постер #1-г шалгаж байна &lt;b&gt;'), 'task text is escaped');
     assert.ok(office.includes('width:60%'));
+    assert.ok(office.includes('href="/admin/office/critic"'), 'desk links to its history');
+    assert.ok(office.includes('7 хоногт 3 ажил дууссан'));
 
-    assert.ok(office.includes('7 хоногт 3 ажил') && office.includes('href="/admin/office/critic"'));
-    const one = await (await t.get('/admin/office/critic', owner)).text();
-    assert.ok(one.includes('Юу хийсэн бэ') && one.includes('Пост #0 тэнцсэн'));
-    assert.ok(!one.includes('Caption'), 'only this agent\'s history');
-    assert.equal((await t.get('/admin/office/nobody', owner)).status, 404);
+    const critic = await (await t.get('/admin/office/critic', owner)).text();
+    assert.ok(critic.includes('Постер #1 тэнцсэн &lt;i&gt;'), 'done step listed, escaped');
+    assert.ok(!critic.includes('Постер #1-г шалгаж байна</td>'), 'only finished steps by default');
+    assert.ok(!critic.includes('Постер #1 эвлүүлсэн'), 'other agents left out');
+    assert.ok(critic.includes('пост #1'));
+    const all = await (await t.get('/admin/office/critic?show=all', owner)).text();
+    assert.ok(all.includes('Постер #1-г шалгаж байна'), 'all changes on the second tab');
+    assert.ok((await (await t.get('/admin/office/nobody', owner)).text()).includes('Ийм агент алга'));
 
     const q = await (await t.get('/admin/approvals', owner)).text();
     assert.ok(q.includes('Caption &lt;script&gt;') && !q.includes('Caption <script>'));
@@ -181,10 +191,18 @@ test('admin: office board and approval queue (owner approves, staff cannot)', as
     assert.equal(v.scheduleAt.toISOString(), '2026-12-22T12:00:00.000Z');
     assert.ok(t.store.audits.some((a) => a.action === 'draft_approve'));
 
+    // Meta holds the approved post for later: the queue says "Товлогдсон", not "Нийтэлсэн".
+    await t.drafts.finish(1, { status: 'published', result: { post_id: 'P1_1', scheduled: true }, schedule_at: new Date(Date.now() + 86400_000) });
+    const sched = await (await t.get('/admin/approvals?status=published', owner)).text();
+    assert.ok(sched.includes('Товлогдсон · ') && !sched.includes('>Нийтэлсэн<'));
+    await t.drafts.finish(1, { schedule_at: new Date(Date.now() - 60_000) });
+    assert.ok((await (await t.get('/admin/approvals?status=published', owner)).text()).includes('>Нийтэлсэн<'), 'past time reads as published');
+
     const staff = await t.login({ username: 'bat', secret: 'pass-word-123' });
     assert.equal((await t.get('/admin/approvals', staff)).status, 403);
     assert.equal((await t.post('/admin/approvals/1', { decision: 'approve', caption: 'x' }, staff)).status, 403);
     assert.equal((await t.get('/admin/office', staff)).status, 200, 'staff can watch the office');
+    assert.equal((await t.get('/admin/office/critic', staff)).status, 200, 'staff can see an agent history');
   } finally { t.server.close(); }
 });
 
@@ -215,13 +233,54 @@ test('postgres: drafts and office tables', { skip: !process.env.TEST_DATABASE_UR
     const office = createOfficeStore(pool);
     await office.setStatus('critic', { status: 'working', task: 'Шалгаж байна', progress: 40 });
     await office.setStatus('critic', { status: 'done', task: 'Тэнцсэн', progress: 100, draftId: d.id });
-    const rows = (await office.list()).filter((r) => r.agent === 'critic');
+    const rows = await office.list();
     assert.equal(rows.length, 1);
     assert.equal(rows[0].status, 'done');
     assert.equal(rows[0].draft_id, d.id);
-    await office.setStatus('copywriter', { status: 'done', task: 'Caption' });
-    assert.equal((await office.log(10)).length, 3);
-    assert.equal((await office.log(10, 'critic')).length, 2);
-    assert.deepEqual(await office.doneCounts(new Date(Date.now() - 3600_000)), { critic: 1, copywriter: 1 });
+    assert.equal((await office.log(10)).length, 2);
+    await office.setStatus('composer', { status: 'done', task: 'Эвлүүлсэн' });
+    const mine = await office.log(10, 'critic');
+    assert.equal(mine.length, 2);
+    assert.equal(mine[0].draft_id, d.id, 'log keeps the draft');
+    const counts = await office.doneCounts();
+    assert.equal(counts.critic.week, 1);
+    assert.equal(counts.composer.month, 1);
   } finally { await pool.end(); }
+});
+
+test('agency_board: desks, done counts, scheduled drafts and data: thumbnails', async () => {
+  const { buildBoard } = await import('../src/agency/board.js');
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const c = createCanvas(1080, 1350); c.getContext('2d').fillRect(0, 0, 10, 10);
+  const png = await c.encode('png');
+  const office = {
+    async list() { return [{ agent: 'critic', status: 'done', task: 'Тэнцсэн', note: null, progress: 100, draft_id: 1, updated_at: new Date() }]; },
+    async log() { return [{ agent: 'critic', status: 'done', task: 'Тэнцсэн', created_at: new Date() }]; },
+    async doneCounts() { return { critic: { week: 2, month: 4 } }; },
+  };
+  const later = new Date(Date.now() + 86400_000);
+  const drafts = {
+    async list() {
+      return [
+        { id: 1, page_id: 'P1', brand: 'chipmo', status: 'published', result: { scheduled: true }, schedule_at: later, critic: { score: 8 }, caption: 'A', image_urls: ['https://x.example/a.png'] },
+        { id: 2, page_id: 'P2', brand: 'entry', status: 'pending', schedule_at: null, critic: { score: 9 }, caption: 'B', image_urls: ['https://x.example/bad.png'] },
+      ];
+    },
+    async countPending() { return 1; },
+  };
+  const readImage = async (u) => { if (u.endsWith('bad.png')) throw new Error('404'); return png; };
+  const b = await buildBoard({ office, drafts, readImage, pageName: (id) => (id === 'P1' ? 'Chipmo' : null) });
+  assert.equal(b.agents.length, AGENTS.length);
+  const critic = b.agents.find((a) => a.key === 'critic');
+  assert.equal(critic.status, 'done');
+  assert.equal(critic.done_7d, 2);
+  assert.equal(b.agents.find((a) => a.key === 'support').status, 'working');
+  assert.equal(b.pending_approvals, 1);
+  assert.equal(b.drafts[0].status, 'scheduled');
+  assert.equal(b.drafts[0].page, 'Chipmo');
+  assert.match(b.drafts[0].thumb, /^data:image\/jpeg;base64,/);
+  assert.ok(b.drafts[0].thumb.length < 60_000, 'thumbnail stays small');
+  assert.equal(b.drafts[1].thumb, null, 'unreadable image gives no thumbnail');
+  assert.equal(b.drafts[1].page, 'entry');
+  assert.equal(b.log[0].name, 'Шүүмжлэгч');
 });

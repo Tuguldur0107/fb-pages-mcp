@@ -11,7 +11,7 @@ import { ICE_ANSWER_DRAFTS, getIceAnswers, saveIceAnswers } from './bot/settings
 import { BIZPRO_ALL, MAX_ATTACHMENTS, MAX_FILE_BYTES, cleanRefs, checkUpload, bizproUrl } from './bot/attachments.js';
 import { esc, fmtTime, ago, icon, layout, bare, flash, empty, kpi, avatar, barChart, legend } from './admin/ui.js';
 import { hashPassword, verifyPassword, passwordProblem, createLoginLimiter } from './admin/auth.js';
-import { AGENTS, AGENT_STATUSES } from './agency/office.js';
+import { AGENTS, AGENT_STATUSES, LOG_DAYS } from './agency/office.js';
 import { DRAFT_STATUSES } from './agency/drafts.js';
 
 export { barChart } from './admin/ui.js';
@@ -717,10 +717,16 @@ export function createAdminRouter(deps) {
   };
   const toLocal = (d) => (d ? new Date(new Date(d).getTime() + tzOffsetMinutes * 60_000).toISOString().slice(0, 16) : '');
 
+  const STATUS_PILL = { working: 'bot', done: 'good', waiting: 'human', idle: 'plain' };
+  const agentName = new Map(AGENTS.map((a) => [a.key, a.name]));
+  const agentPill = (s) => `<span class="pill ${STATUS_PILL[s] || 'plain'}">${esc(AGENT_STATUSES[s] || s)}</span>`;
+  const draftLink = (id) => (id ? ` · <a href="/admin/approvals">пост #${esc(id)}</a>` : '');
+  // Tolerates an office store without the history helpers (older deploys, tests).
+  const doneCounts = async () => (agency.office.doneCounts ? agency.office.doneCounts() : {});
+
   r.get('/admin/office', wrap(async (req, res) => {
     if (!agency) return page(res, 'Агентлаг', `<div class="card">${empty(icon.office, 'Агентлаг тохируулаагүй байна')}</div>`, { active: 'office' });
-    const [rows, logRows, pending, done7] = await Promise.all([agency.office.list(), agency.office.log(30), agency.drafts.countPending(),
-      agency.office.doneCounts ? agency.office.doneCounts(new Date(Date.now() - 7 * DAY)) : {}]);
+    const [rows, logRows, pending, done] = await Promise.all([agency.office.list(), agency.office.log(30), agency.drafts.countPending(), doneCounts()]);
     const by = new Map(rows.map((x) => [x.agent, x]));
     const count = { working: 0, done: 0, waiting: 0, idle: 0 };
     const desks = AGENTS.map((a) => {
@@ -731,44 +737,47 @@ export function createAdminRouter(deps) {
       const later = a.phase > 1 && !v;
       const task = v?.task || (a.key === 'support' && !v ? 'Messenger чат, комментод хариулж байна' : later ? `${PHASE[a.phase]}-д нэмэгдэнэ` : 'Даалгавар хүлээж байна');
       const prog = Number.isFinite(v?.progress) ? Math.max(0, Math.min(100, v.progress)) : null;
+      const d = done[a.key];
       return `<article class="desk${later ? ' later' : ''}" data-s="${s}">
-        <div class="who"><div class="bot">${BOT_SVG}</div><div><b><a href="/admin/office/${a.key}" style="color:inherit">${esc(a.name)}</a></b><span>${esc(a.role)}</span></div></div>
+        <a class="who" href="/admin/office/${esc(a.key)}"><div class="bot">${BOT_SVG}</div><div><b>${esc(a.name)}</b><span>${esc(a.role)}</span></div></a>
         <div class="row"><span class="st">${esc(AGENT_STATUSES[s])}</span>${s === 'working' ? '<span class="typing"><i></i><i></i><i></i></span>' : ''}<span class="muted" style="margin-left:auto">${esc(PHASE[a.phase])}</span></div>
         <div class="task">${esc(task)}</div>${v?.note ? `<div class="muted">${esc(v.note)}</div>` : ''}
         ${prog !== null ? `<div class="bar"><i style="width:${prog}%"></i></div>` : ''}
-        <div class="row muted"><span>${v ? `${esc(rel(v.updated_at))}${v.draft_id ? ` · <a href="/admin/approvals">пост #${esc(v.draft_id)}</a>` : ''}` : '&nbsp;'}</span>
-          <a href="/admin/office/${a.key}" style="margin-left:auto">${done7[a.key] ? `7 хоногт ${esc(done7[a.key])} ажил · ` : ''}Түүх</a></div></article>`;
+        <div class="muted">${v ? `${esc(rel(v.updated_at))}${draftLink(v.draft_id)}` : '&nbsp;'}</div>
+        <a class="muted" href="/admin/office/${esc(a.key)}">${d?.week ? `7 хоногт ${esc(d.week)} ажил дууссан` : 'Хийсэн ажил'} →</a></article>`;
     }).join('');
-    const name = new Map(AGENTS.map((a) => [a.key, a.name]));
     const kpis = `<div class="kpis k4">${kpi('Ажиллаж байна', count.working)}${kpi('Хүлээгдэж байна', count.waiting)}${kpi('Дууссан', count.done)}${kpi('Таны зөвшөөрөл хүлээж буй пост', pending, { href: '/admin/approvals' })}</div>`;
-    const timeline = logRows.length ? `<div class="tbl"><table>${logRows.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td><b><a href="/admin/office/${esc(x.agent)}" style="color:inherit">${esc(name.get(x.agent) || x.agent)}</a></b></td><td>${esc(AGENT_STATUSES[x.status] || x.status)}${x.task ? `. ${esc(x.task)}` : ''}</td></tr>`).join('')}</table></div>` : empty(icon.check, 'Одоогоор өөрчлөлт алга');
+    const timeline = logRows.length ? `<div class="tbl"><table>${logRows.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td><a href="/admin/office/${esc(x.agent)}"><b>${esc(agentName.get(x.agent) || x.agent)}</b></a></td><td>${esc(AGENT_STATUSES[x.status] || x.status)}${x.task ? `. ${esc(x.task)}` : ''}</td></tr>`).join('')}</table></div>` : empty(icon.check, 'Одоогоор өөрчлөлт алга');
     await page(res, 'Агентлагийн оффис', `<div class="stack">${kpis}<div class="office">${desks}</div>
       <div class="card"><h3 style="margin:0 0 10px">Сүүлийн өөрчлөлтүүд</h3>${timeline}</div>
-      <p class="muted">Агентууд ажлын алхам бүрд төлвөө шинэчилнэ. Хуудас 30 секунд тутам шинэчлэгдэнэ.</p></div>
+      <p class="muted">Агент дээр дарж түүний хийсэн ажлын түүхийг харна. Хуудас 30 секунд тутам шинэчлэгдэнэ.</p></div>
       <script>setTimeout(()=>location.reload(),30000)</script>`, { active: 'office', sub: 'Агент бүрийн одоогийн ажил' });
   }));
 
-  // One agent: what it is doing now and everything it did in the last 90 days.
+  // One agent: what it is doing now and everything it finished (history kept LOG_DAYS days).
   r.get('/admin/office/:agent', wrap(async (req, res) => {
     const a = AGENTS.find((x) => x.key === req.params.agent);
-    if (!agency || !a) return res.status(404).send(layout('Олдсонгүй', `<div class="card">${empty(icon.office, 'Ийм агент алга')}</div>`, { user: req.user }));
-    const [rows, hist, d7, d30] = await Promise.all([agency.office.list(), agency.office.log(200, a.key),
-      agency.office.doneCounts(new Date(Date.now() - 7 * DAY)), agency.office.doneCounts(new Date(Date.now() - 30 * DAY))]);
+    if (!agency || !a) return page(res, 'Агентлаг', `<div class="card">${empty(icon.office, 'Ийм агент алга')}</div>`, { active: 'office' });
+    const all = req.query.show === 'all';
+    const [rows, logRows, done] = await Promise.all([agency.office.list(), agency.office.log(300, a.key), doneCounts()]);
     const v = rows.find((x) => x.agent === a.key);
     const s = v && AGENT_STATUSES[v.status] ? v.status : 'idle';
     const prog = Number.isFinite(v?.progress) ? Math.max(0, Math.min(100, v.progress)) : null;
-    const now = `<article class="desk" data-s="${s}" style="max-width:none">
-      <div class="who"><div class="bot">${BOT_SVG}</div><div><b>${esc(a.name)}</b><span>${esc(a.role)} · ${esc(PHASE[a.phase])}</span></div></div>
-      <div class="row"><span class="st">${esc(AGENT_STATUSES[s])}</span>${s === 'working' ? '<span class="typing"><i></i><i></i><i></i></span>' : ''}${v ? `<span class="muted" style="margin-left:auto">${esc(rel(v.updated_at))}</span>` : ''}</div>
-      <div class="task">${esc(v?.task || 'Одоогоор даалгавар алга')}</div>${v?.note ? `<div class="muted">${esc(v.note)}</div>` : ''}
-      ${prog !== null ? `<div class="bar"><i style="width:${prog}%"></i></div>` : ''}</article>`;
-    const kpis = `<div class="kpis">${kpi('7 хоногт дууссан ажил', d7[a.key] || 0)}${kpi('30 хоногт дууссан ажил', d30[a.key] || 0)}${kpi('Сүүлийн идэвх', hist[0] ? rel(hist[0].created_at) : '—')}</div>`;
-    const pill = (st) => `<span class="pill${st === 'done' ? ' bot' : st === 'waiting' ? ' human' : ''}">${esc(AGENT_STATUSES[st] || st)}</span>`;
-    const table = hist.length ? `<div class="tbl"><table><tr><th>Хэзээ</th><th>Төлөв</th><th>Ажил</th></tr>${hist.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td>${pill(x.status)}</td><td>${esc(x.task || '')}</td></tr>`).join('')}</table></div>`
-      : empty(icon.check, 'Энэ агент одоогоор юу ч хийгээгүй байна');
-    await page(res, a.name, `<div class="stack"><div><a href="/admin/office">${icon.back}Бүх агент</a></div>${now}${kpis}
-      <div class="card"><h3 style="margin:0 0 10px">Юу хийсэн бэ</h3>${table}</div>
-      <p class="muted">Сүүлийн 90 хоногийн 200 хүртэлх алхам.</p></div>`, { active: 'office', sub: 'Агентын одоогийн ажил ба түүх' });
+    const d = done[a.key] || {};
+    const items = all ? logRows : logRows.filter((x) => x.status === 'done');
+    const now = `<article class="desk" data-s="${s}">
+      <div class="who"><div class="bot">${BOT_SVG}</div><div><b>${esc(a.name)}</b><span>${esc(a.role)}</span></div></div>
+      <div class="row"><span class="st">${esc(AGENT_STATUSES[s])}</span>${s === 'working' ? '<span class="typing"><i></i><i></i><i></i></span>' : ''}<span class="muted" style="margin-left:auto">${esc(PHASE[a.phase])}</span></div>
+      <div class="task">${esc(v?.task || 'Даалгавар хүлээж байна')}</div>${v?.note ? `<div class="muted">${esc(v.note)}</div>` : ''}
+      ${prog !== null ? `<div class="bar"><i style="width:${prog}%"></i></div>` : ''}
+      <div class="muted">${v ? `${esc(rel(v.updated_at))}${draftLink(v.draft_id)}` : '&nbsp;'}</div></article>`;
+    const kpis = `<div class="kpis">${kpi('7 хоногт дууссан', d.week || 0)}${kpi('30 хоногт дууссан', d.month || 0)}${kpi('Сүүлд дууссан', d.last_done_at ? rel(d.last_done_at) : '—')}</div>`;
+    const tabs = `<div class="chips"><a class="chip${all ? '' : ' on'}" href="/admin/office/${esc(a.key)}">Хийсэн ажил</a><a class="chip${all ? ' on' : ''}" href="/admin/office/${esc(a.key)}?show=all">Бүх өөрчлөлт</a></div>`;
+    const list = items.length ? `<div class="tbl"><table><tr><th>Хэзээ</th><th>Төлөв</th><th>Ажил</th></tr>${items.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td>${agentPill(x.status)}</td>
+      <td>${esc(x.task || '')}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}${x.draft_id ? `<div class="muted">${draftLink(x.draft_id).slice(3)}</div>` : ''}</td></tr>`).join('')}</table></div>`
+      : empty(icon.check, all ? 'Одоогоор өөрчлөлт алга' : 'Одоогоор дууссан ажил алга');
+    await page(res, a.name, `<div class="stack"><a class="muted" href="/admin/office">← Агентлаг</a><div class="office">${now}</div>${kpis}${tabs}
+      <div class="card">${list}</div><p class="muted">Сүүлийн ${LOG_DAYS} хоногийн түүх.</p></div>`, { active: 'office', sub: 'Одоо юу хийж байна, юу хийсэн' });
   }));
 
   r.get('/admin/approvals', wrap(async (req, res) => {
@@ -778,9 +787,12 @@ export function createAdminRouter(deps) {
     const pageName = new Map(pages.map((p) => [p.id, p.name]));
     const tabs = `<div class="chips">${Object.entries(DRAFT_STATUSES).map(([k, l]) => `<a class="chip${k === tab ? ' on' : ''}" href="/admin/approvals?status=${k}">${esc(l)}</a>`).join('')}</div>`;
     const imgs = (d) => (d.image_urls || []).map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Постер" loading="lazy"></a>`).join('') || '<div class="muted">Зураггүй пост</div>';
+    // An approved post that Meta holds for a later time reads "Товлогдсон", not "Нийтэлсэн".
+    const draftLabel = (d) => (d.status === 'published' && d.result?.scheduled && d.schedule_at && new Date(d.schedule_at) > new Date()
+      ? `Товлогдсон · ${t(d.schedule_at)}` : d.status === 'published' ? 'Нийтэлсэн' : DRAFT_STATUSES[d.status] || d.status);
     const criticLine = (c) => (c ? `Шүүмжлэгч: ${esc(c.score)}/10${c.notes ? ` · ${esc(c.notes)}` : ''}` : '');
     const card = (d) => `<div class="card"><div class="draft"><div class="thumbs">${imgs(d)}</div><div class="stack">
-      <div class="row"><b>#${esc(d.id)} · ${esc(pageName.get(d.page_id) || d.brand || d.page_id)}</b><span class="pill">${esc(DRAFT_STATUSES[d.status] || d.status)}</span><span class="muted" style="margin-left:auto">${esc(rel(d.created_at))}</span></div>
+      <div class="row"><b>#${esc(d.id)} · ${esc(pageName.get(d.page_id) || d.brand || d.page_id)}</b><span class="pill">${esc(draftLabel(d))}</span><span class="muted" style="margin-left:auto">${esc(rel(d.created_at))}</span></div>
       ${d.idea ? `<div class="muted">Санаа: ${esc(d.idea)}</div>` : ''}${d.critic ? `<div class="muted">${criticLine(d.critic)}</div>` : ''}
       ${d.status === 'pending' ? `<form method="post" action="/admin/approvals/${esc(d.id)}" class="stack">
         <label class="field"><span>Caption</span><textarea name="caption" maxlength="5000">${esc(d.caption)}</textarea></label>
