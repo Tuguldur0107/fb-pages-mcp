@@ -29,6 +29,13 @@ test('render_poster: every template and size gives a PNG of the right size, Mong
   const photo = await renderPoster(cases[2]);
   const withPhoto = await renderPoster({ ...cases[0], image: photo });
   assert.deepEqual(pngSize(withPhoto), SIZES['4:5']);
+  // A product photo on the offer template is kept whole (contain) by default; cover is still available.
+  const fs = await import('node:fs');
+  const r6 = fs.readFileSync(new URL('../assets/products/r6.png', import.meta.url));
+  for (const imageFit of ['contain', 'cover']) {
+    assert.deepEqual(pngSize(await renderPoster({ ...cases[1], size: '9:16', image: r6, imageFit })), SIZES['9:16']);
+  }
+  assert.ok(posterProblems({ headline: 'A', imageFit: 'stretch' }).some((p) => p.includes('image_fit')));
   // Very long copy still fits (it shrinks, then is cut with an ellipsis), it never throws.
   await renderPoster({ brand: 'chipmo', headline: 'Маш урт гарчиг '.repeat(7).trim().slice(0, 120) });
 });
