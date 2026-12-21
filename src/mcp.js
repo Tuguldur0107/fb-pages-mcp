@@ -16,6 +16,7 @@ import { parseTime, fmtLocal } from './time.js';
 import { config } from './config.js';
 import { registerBotTools } from './bot/mcp-tools.js';
 import { registerAgencyTools } from './agency/mcp-tools.js';
+import { draftStore } from './agency/index.js';
 
 const ok = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 const fail = (e) => ({ isError: true, content: [{ type: 'text', text: `Error: ${e.message}` }] });
@@ -225,7 +226,17 @@ export function buildMcpServer() {
     annotations: { destructiveHint: true },
   }, wrap(async (a) => {
     const p = await onePage(a.page);
-    return deletePost(p.id, a.post_id);
+    let out;
+    try {
+      out = await deletePost(p.id, a.post_id);
+    } catch (e) {
+      // Already gone on Facebook: still clear its draft below; any other error stops here.
+      if (!/does not exist|cannot be loaded|Unsupported delete request/i.test(String(e.message))) throw e;
+      out = { success: true, already_deleted: true };
+    }
+    // Keep the approval queue and the agency board honest about posts removed here.
+    const drafts_updated = await draftStore.markRemoved(a.post_id).catch(() => 0);
+    return drafts_updated ? { ...out, drafts_updated } : out;
   }));
 
   server.registerTool('get_video_status', {

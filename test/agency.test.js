@@ -229,6 +229,12 @@ test('postgres: drafts and office tables', { skip: !process.env.TEST_DATABASE_UR
     assert.equal((await drafts.get(d.id)).result.post_id, 'x');
     assert.equal(await drafts.reject(d.id, { by: 'o', note: 'n' }), false);
     assert.equal((await drafts.list({ status: 'published' })).length, 1);
+    assert.equal(await drafts.markRemoved('other'), 0);
+    assert.equal(await drafts.markRemoved('x'), 1, 'a post deleted on Facebook stops counting as scheduled');
+    const gone = await drafts.get(d.id);
+    assert.equal(gone.status, 'rejected');
+    assert.match(gone.note, /Facebook-ээс устгасан/);
+    await drafts.finish(d.id, { status: 'published', result: { post_id: 'x' } });
 
     const office = createOfficeStore(pool);
     await office.setStatus('critic', { status: 'working', task: 'Шалгаж байна', progress: 40 });

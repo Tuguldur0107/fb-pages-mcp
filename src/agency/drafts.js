@@ -53,6 +53,17 @@ export function createDraftStore(pool) {
       await pool.query(`UPDATE content_drafts SET status=$2, result=$3, error=$4, updated_at=now() WHERE id=$1`,
         [id, status, result ? JSON.stringify(result) : null, error]);
     },
+    // A scheduled or published post was deleted on Facebook: its draft stops counting as scheduled.
+    async markRemoved(postId) {
+      const id = String(postId || '');
+      if (!id) return 0;
+      const r = await pool.query(
+        `UPDATE content_drafts SET status='rejected', note=COALESCE(note || ' · ', '') || 'Facebook-ээс устгасан', updated_at=now()
+         WHERE status='published' AND (result->>'post_id'=$1 OR result->>'video_id'=$1)`,
+        [id],
+      );
+      return r.rowCount;
+    },
     async reject(id, { by, note }) {
       const r = await pool.query(
         `UPDATE content_drafts SET status='rejected', decided_by=$2, decided_at=now(), note=$3, updated_at=now() WHERE id=$1 AND status='pending'`,
