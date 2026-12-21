@@ -5,6 +5,13 @@ import path from 'node:path';
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
 export const BRAND_ASSETS = path.join(ROOT, 'assets/brand');
 export const FONT_DIR = path.join(ROOT, 'assets/fonts');
+export const PRODUCT_DIR = path.join(ROOT, 'assets/products');
+// Chipmo product photos (white background) usable on posters without generating an image.
+export const PRODUCTS = {
+  c5: 'Chainway C5 гар уншигч', c72: 'Chainway C72 гар уншигч', r6: 'Chainway R6 гар уншигч', r3: 'Chainway R3 ширээний уншигч',
+  sr160: 'SR160 кассын уншигч', ura4: 'URA4 суурин уншигч', zd621: 'Zebra ZD621 принтер', zt411: 'Zebra ZT411 принтер',
+  tag_basic: 'Энгийн RFID шошго', tag_antimetal: 'Анти-метал шошго', tag_liquid: 'Шингэнд тэсвэртэй шошго', tag_metalcase: 'Анти-метал case-тэй шошго', tag_wash: 'Угаалгын шошго',
+};
 
 export const BRAND_KITS = {
   chipmo: {

@@ -184,44 +184,70 @@ function check(ctx, x, y, r, c) {
   ctx.beginPath(); ctx.moveTo(x + r * 0.55, y + r * 1.02); ctx.lineTo(x + r * 0.88, y + r * 1.35); ctx.lineTo(x + r * 1.48, y + r * 0.7); ctx.stroke();
 }
 
+// Draws the whole image inside the box on a soft panel (for product photos on white).
+// The panel takes the photo's own corner colour, so a product shot on a grey or white backdrop blends in.
+function cornerColor(img) {
+  const k = createCanvas(1, 1).getContext('2d');
+  k.drawImage(img, 0, 0, 1, 1, 0, 0, 1, 1);
+  const [r, g, b, a] = k.getImageData(0, 0, 1, 1).data;
+  return a < 200 ? '#FFFFFF' : `rgb(${r},${g},${b})`;
+}
+
+function contain(ctx, img, x, y, w, h) {
+  ctx.fillStyle = cornerColor(img); roundRect(ctx, x, y, w, h, 28); ctx.fill();
+  const s = Math.min((w - 48) / img.width, (h - 48) / img.height);
+  const dw = img.width * s; const dh = img.height * s;
+  ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+}
+
 async function offer(ctx, kit, W, H, o, pad) {
   const c = kit.colors;
   const M = 64;
   ctx.fillStyle = c.paper; ctx.fillRect(0, 0, W, H);
   const width = W - 2 * M;
-  let y = M + pad.top;
-  await brandMark(ctx, kit, M, y, { dark: false, h: 64 });
-  if (o.badge) pill(ctx, o.badge, W - M, y + 2, { bg: c.accent, fg: '#fff', size: 26, alignRight: true });
-  y += 64 + 36;
+  const top = M + pad.top;
+  await brandMark(ctx, kit, M, top, { dark: false, h: 64 });
+  if (o.badge) pill(ctx, o.badge, W - M, top + 2, { bg: c.accent, fg: '#fff', size: 26, alignRight: true });
   const footerH = 96;
-  const bottom = H - footerH - pad.bottom - 40;
-  if (o.image) {
-    const ih = Math.round((bottom - y) * (o.bullets?.length ? 0.38 : 0.5));
-    ctx.save(); roundRect(ctx, M, y, width, ih, 28); ctx.clip(); cover(ctx, o.image, M, y, width, ih); ctx.restore();
-    y += ih + 40;
-  }
-  const head = fit(ctx, o.headline, 'InterX', { max: 80, min: 46, width, maxLines: 3 });
-  y = drawLines(ctx, head, M, y, { face: 'InterX', color: c.primary, lh: 1.08 });
-  if (o.subhead) {
-    const sub = fit(ctx, o.subhead, 'InterM', { max: 34, min: 26, width, maxLines: 3 });
-    y = drawLines(ctx, sub, M, y + 18, { face: 'InterM', color: c.muted, lh: 1.3 });
-  }
-  y += 30;
+  const regionTop = top + 64 + 40;
+  const regionBottom = H - footerH - pad.bottom - 44;
+  const region = regionBottom - regionTop;
+  const tall = H / W > 1.5;
+  // Text first: it decides how much room the picture gets.
+  const head = fit(ctx, o.headline, 'InterX', { max: o.image ? 80 : 92, min: 46, width, maxLines: 3 });
+  const sub = o.subhead ? fit(ctx, o.subhead, 'InterM', { max: o.image ? 34 : 38, min: 26, width, maxLines: 3 }) : null;
   const items = o.bullets || [];
-  const ctaSpace = o.cta ? 100 : 0;
-  const avail = bottom - y - ctaSpace;
-  let size = 34;
-  let blocks;
+  const ctaH = o.cta ? 62 + 34 : 0;
+  const textTop = blockH(head, 1.08) + (sub ? 18 + blockH(sub, 1.3) : 0) + (items.length ? 34 : 0);
+  const rowH = (lines, size) => lines.length * size * 1.3 + 22;
+  const maxBullet = o.image ? 34 : (tall ? 42 : 38);
+  const minImage = o.image ? Math.round(region * 0.3) : 0;
+  let size = maxBullet;
+  let blocks = [];
   for (; size >= 24; size -= 2) {
     blocks = items.map((b) => { ctx.font = font('InterM', size); return wrap(ctx, b, width - 64); });
-    const total = blocks.reduce((a, l) => a + l.length * size * 1.3 + 20, 0);
-    if (total <= avail) break;
+    if (textTop + blocks.reduce((a, l) => a + rowH(l, size), 0) + ctaH + minImage + (o.image ? 40 : 0) <= region) break;
   }
+  const listH = blocks.reduce((a, l) => a + rowH(l, size), 0);
+  const textH = textTop + listH + ctaH;
+  let y = regionTop;
+  if (o.image) {
+    const ih = Math.max(minImage, Math.min(Math.round(region * 0.55), region - textH - 40));
+    if (o.imageFit === 'cover') { ctx.save(); roundRect(ctx, M, y, width, ih, 28); ctx.clip(); cover(ctx, o.image, M, y, width, ih); ctx.restore(); }
+    else contain(ctx, o.image, M, y, width, ih);
+    y += ih + 40;
+    y += Math.max(0, (regionBottom - y - textH) / 2);
+  } else {
+    y += Math.max(0, (region - textH) / 2); // no picture: center the text block
+  }
+  y = drawLines(ctx, head, M, y, { face: 'InterX', color: c.primary, lh: 1.08 });
+  if (sub) y = drawLines(ctx, sub, M, y + 18, { face: 'InterM', color: c.muted, lh: 1.3 });
+  if (items.length) y += 34;
   blocks.forEach((lines) => {
     check(ctx, M, y + 2, size * 0.55, c);
-    y = drawLines(ctx, { lines, size }, M + 64, y, { face: 'InterM', color: c.ink, lh: 1.3 }) + 20;
+    y = drawLines(ctx, { lines, size }, M + 64, y, { face: 'InterM', color: c.ink, lh: 1.3 }) + 22;
   });
-  if (o.cta) pill(ctx, o.cta, M, Math.min(y + 14, bottom - 62), { bg: c.primary, fg: '#fff', size: 30 });
+  if (o.cta) pill(ctx, o.cta, M, y + 34 - 22, { bg: c.primary, fg: '#fff', size: 30 });
   ctx.fillStyle = c.primary; ctx.fillRect(0, H - footerH - pad.bottom, W, footerH + pad.bottom);
   ctx.font = font('InterS', 28); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(o.footer, W / 2, H - pad.bottom - footerH / 2);
@@ -292,12 +318,14 @@ export function posterProblems(o) {
   if (o.template === 'tips' && (o.bullets || []).length < 2) p.push('the tips template needs at least 2 bullets');
   if (o.cta && String(o.cta).length > 40) p.push('cta must be 40 characters or fewer');
   if (o.badge && String(o.badge).length > 28) p.push('badge must be 28 characters or fewer');
+  if (o.imageFit && !['cover', 'contain'].includes(o.imageFit)) p.push('image_fit must be cover or contain');
   return p;
 }
 
 /**
  * Renders a poster and returns PNG bytes.
- * opts: { brand, template='hero', size='4:5', headline, subhead?, bullets?, cta?, badge?, footer?, image?: Buffer }
+ * opts: { brand, template='hero', size='4:5', headline, subhead?, bullets?, cta?, badge?, footer?, image?: Buffer,
+ *         imageFit?: 'contain' | 'cover' (offer template; contain keeps a product photo whole) }
  */
 export async function renderPoster(opts) {
   const problems = posterProblems(opts);

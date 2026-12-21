@@ -6,7 +6,9 @@ import { config } from '../config.js';
 import { parseTime, fmtLocal } from '../time.js';
 import { playbook } from './playbook.js';
 import { renderPoster, fetchImage, SIZES, TEMPLATES } from './poster.js';
-import { BRAND_KITS, brandKitForPage } from './brandkit.js';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { BRAND_KITS, brandKitForPage, PRODUCTS, PRODUCT_DIR } from './brandkit.js';
 import { DRAFT_STATUSES } from './drafts.js';
 import { AGENT_KEYS, AGENT_STATUSES } from './office.js';
 import { approvals, draftStore, officeStore, savePoster } from './index.js';
@@ -33,13 +35,16 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
       badge: z.string().max(28).optional().describe('Small corner label, e.g. "Шинэ" or a price'),
       footer: z.string().max(80).optional().describe('Bottom line; defaults to the brand contact line'),
       image_url: z.string().url().optional().describe('https URL of the background photo'),
+      product: z.enum(Object.keys(PRODUCTS)).optional().describe(`Use a Chipmo product photo instead of image_url (no credits): ${Object.entries(PRODUCTS).map(([k, v]) => `${k} = ${v}`).join(', ')}`),
+      image_fit: z.enum(['contain', 'cover']).default('contain').describe('offer template only: contain keeps a product photo whole on a white panel; cover fills the box (scenes)'),
       return_image: z.boolean().default(true).describe('Also return the PNG so the critic can look at it'),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, async (a) => {
     try {
-      const image = a.image_url ? await fetchImage(a.image_url) : null;
-      const png = await renderPoster({ ...a, image });
+      if (a.product && a.image_url) throw new Error('Give either product or image_url, not both.');
+      const image = a.product ? await fs.readFile(path.join(PRODUCT_DIR, `${a.product}.png`)) : a.image_url ? await fetchImage(a.image_url) : null;
+      const png = await renderPoster({ ...a, imageFit: a.image_fit, image });
       const url = await savePoster(png);
       const [w, h] = SIZES[a.size];
       const content = [{ type: 'text', text: JSON.stringify({ url, width: w, height: h, bytes: png.length }, null, 2) }];
