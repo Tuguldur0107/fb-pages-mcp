@@ -10,6 +10,7 @@ import { signState, verifyState, safeEqual } from './crypto.js';
 import { exchangeCode, longLivedUserToken, fetchUserPages, fetchMe, appSubscriptions, subscribeAppPage } from './graph.js';
 import { mountBot, botStore, botMessenger, botActions, botSettings, botNotify } from './bot/index.js';
 import { createAdminRouter } from './admin.js';
+import { approvals, draftStore, officeStore } from './agency/index.js';
 import { mountLegal } from './legal.js';
 
 const app = express();
@@ -96,7 +97,7 @@ app.get('/auth/status', async (req, res) => {
 // ---------- Public media (unguessable names) for Meta to fetch ----------
 app.get('/media/:file', (req, res) => {
   const f = req.params.file;
-  if (!/^[0-9a-f-]{36}\.mp4$/.test(f)) return res.status(404).end();
+  if (!/^[0-9a-f-]{36}\.(mp4|png)$/.test(f)) return res.status(404).end();
   res.sendFile(path.join(config.mediaDir, f), { maxAge: '1d' }, (err) => { if (err && !res.headersSent) res.status(404).end(); });
 });
 
@@ -109,6 +110,7 @@ async function main() {
     secret: config.mcpSecret,
     sessionKey: Buffer.from(config.tokenEncKey, 'hex'),
     store: botStore, messenger: botMessenger, actions: botActions, settings: botSettings, notify: botNotify, listPages,
+    agency: { approvals, drafts: draftStore, office: officeStore },
     appId: config.fbAppId,
     publicBase: config.baseUrl,
     // The app's own Page-object webhook fields. "Хадгалах" with comments on adds "feed" here too.

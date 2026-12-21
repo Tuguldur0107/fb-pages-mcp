@@ -36,6 +36,8 @@ export const icon = {
   send: I('<path d="M4 12 20 4l-6 16-3-7z"/>'),
   check: I('<path d="M5 12.5 10 17l9-10"/>'),
   bolt: I('<path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/>'),
+  office: I('<rect x="3.5" y="13" width="17" height="6.5" rx="1.5"/><rect x="7" y="4.5" width="10" height="7" rx="1.5"/><path d="M12 11.5V13"/>'),
+  approve: I('<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 12.5l2.5 2.5L16 9.5"/>'),
   inbox: I('<path d="M3.5 13.5 6 5.5h12l2.5 8v5h-17z"/><path d="M3.5 13.5h5l1.5 2.5h4l1.5-2.5h5"/>'),
 };
 
@@ -45,6 +47,8 @@ const NAV = [
   ['chats', '/admin/conversations', 'Чатууд', icon.chat],
   ['leads', '/admin/leads', 'Лидүүд', icon.leads],
   ['questions', '/admin/questions', 'Асуултууд', icon.help],
+  ['office', '/admin/office', 'Агентлаг', icon.office],
+  ['approvals', '/admin/approvals', 'Зөвшөөрөл', icon.approve, true],
   ['auto', '/admin/auto', 'Автомат', icon.bolt, true],
   ['pages', '/admin/pages', 'Пэйжүүд', icon.pages, true],
   ['users', '/admin/users', 'Ажилтнууд', icon.leads, true],
@@ -140,6 +144,22 @@ details.danger{padding:0 18px 12px;font-size:13px;color:var(--text-2)}details.da
 .leadform{display:grid;grid-template-columns:170px 130px minmax(120px,1fr) auto;gap:8px;align-items:center}
 .leadform .st-won{border-color:var(--good);color:var(--good)}.leadform .st-lost{color:var(--bad)}.leadform .st-quoted{color:var(--warn)}
 .note{background:var(--warn-soft);color:var(--text);border-radius:10px;padding:10px 14px;font-size:13px}
+.office{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
+.desk{--s:var(--text-2);background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:8px;box-shadow:var(--shadow);border-top:4px solid var(--s)}
+.desk[data-s=working]{--s:var(--accent)}.desk[data-s=done]{--s:var(--good)}.desk[data-s=waiting]{--s:var(--warn)}.desk.later{opacity:.55}
+.desk .who{display:flex;gap:12px;align-items:center}.desk .who b{display:block}.desk .who span{font-size:12px;color:var(--text-2)}
+.bot{width:46px;height:46px;flex:none;border-radius:14px;background:var(--surface-2);display:grid;place-items:center;position:relative}
+.bot svg{width:34px;height:34px}.bot .eye{fill:var(--s)}
+.desk[data-s=working] .bot .eye{animation:blink 1.4s infinite}
+.st{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--s)}.st::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--s)}
+.desk[data-s=working] .st::before{animation:blink 1.2s infinite}
+.desk .task{font-weight:600;font-size:14px}.desk .bar{height:6px;border-radius:9px;background:var(--surface-2);overflow:hidden}.desk .bar i{display:block;height:100%;background:var(--s)}
+.typing{display:inline-flex;gap:3px;margin-left:4px}.typing i{width:5px;height:5px;border-radius:50%;background:var(--s);animation:blink 1s infinite}.typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s}
+@keyframes blink{50%{opacity:.25}}
+@media(prefers-reduced-motion:reduce){.desk *{animation:none!important}}
+.draft{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:18px}.draft img{width:100%;border-radius:10px;border:1px solid var(--border);display:block}
+.draft .thumbs{display:grid;gap:8px}.draft textarea{width:100%;min-height:180px}
+@media(max-width:760px){.draft{grid-template-columns:minmax(0,1fr)}}
 .field{display:block}.field>span{display:block;font-size:13px;font-weight:600;margin-bottom:5px}.field small{display:block;color:var(--text-2);font-size:12px;margin-top:4px}
 .login{min-height:100vh;display:grid;place-items:center;padding:16px}.login .card{width:100%;max-width:380px;padding:28px}
 @media (max-width:900px){
