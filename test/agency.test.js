@@ -1,0 +1,210 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+
+import { renderPoster, posterProblems, SIZES } from '../src/agency/poster.js';
+import { draftProblems, createApprovals } from '../src/agency/drafts.js';
+import { playbook } from '../src/agency/playbook.js';
+import { AGENTS } from '../src/agency/office.js';
+import { createAdminRouter } from '../src/admin.js';
+import { createBotActions } from '../src/bot/actions.js';
+import { createSettings } from '../src/bot/settings.js';
+import { hashPassword } from '../src/admin/auth.js';
+
+const pngSize = (buf) => [buf.readUInt32BE(16), buf.readUInt32BE(20)];
+const goodCritic = { score: 8, people_mongolian: true, brand_ok: true, facts_checked: true, notes: 'ok' };
+
+test('render_poster: every template and size gives a PNG of the right size, Mongolian text included', async () => {
+  const cases = [
+    { brand: 'chipmo', template: 'hero', size: '4:5', headline: 'Тооллогоо 2 өдрөөс 2 цаг болго', subhead: 'Үйлчилгээ', cta: 'Үнийн санал авах', badge: 'Шинэ' },
+    { brand: 'chipmo', template: 'offer', size: '1:1', headline: 'Үндсэн хөрөнгийн тооллого', bullets: ['Өрөө өрөөгөөр', 'ERP-тэй холбогдоно'], cta: 'Демо' },
+    { brand: 'entry', template: 'tips', size: '9:16', headline: 'НӨАТ-ын 3 зөвлөгөө', bullets: ['Нэг', 'Хоёр', 'Гурав'] },
+  ];
+  for (const c of cases) {
+    const png = await renderPoster(c);
+    assert.equal(png.subarray(1, 4).toString(), 'PNG');
+    assert.deepEqual(pngSize(png), SIZES[c.size], `${c.template} ${c.size}`);
+  }
+  // A background photo is drawn under the text: use a rendered poster as the "photo".
+  const photo = await renderPoster(cases[2]);
+  const withPhoto = await renderPoster({ ...cases[0], image: photo });
+  assert.deepEqual(pngSize(withPhoto), SIZES['4:5']);
+  // Very long copy still fits (it shrinks, then is cut with an ellipsis), it never throws.
+  await renderPoster({ brand: 'chipmo', headline: 'Маш урт гарчиг '.repeat(7).trim().slice(0, 120) });
+});
+
+test('poster input and draft checks', async () => {
+  assert.deepEqual(posterProblems({ headline: 'A' }), []);
+  assert.ok(posterProblems({ headline: '' }).length);
+  assert.ok(posterProblems({ headline: 'A', template: 'tips', bullets: ['x'] }).some((p) => p.includes('tips')));
+  await assert.rejects(renderPoster({ brand: 'nope', headline: 'A' }), /Unknown brand/);
+
+  const base = { pageId: 'P1', caption: 'Сайн уу', imageUrls: ['https://x.example/a.png'] };
+  assert.deepEqual(draftProblems({ ...base, critic: goodCritic }), []);
+  assert.ok(draftProblems(base).some((p) => p.includes('critic review is required')));
+  assert.ok(draftProblems({ ...base, critic: { ...goodCritic, score: 6 } }).some((p) => p.includes('at least 7')));
+  assert.ok(draftProblems({ ...base, critic: { ...goodCritic, people_mongolian: false } }).some((p) => p.includes('Mongolian')));
+  assert.ok(draftProblems({ ...base, imageUrls: ['http://x/a.png'], critic: goodCritic }).some((p) => p.includes('https')));
+
+  const pb = playbook('chipmo');
+  assert.ok(pb.includes('Шүүмжлэгч') && pb.includes('people_mongolian') && pb.includes('submit_for_approval'));
+  assert.ok(pb.includes('8808 1938'));
+  assert.ok(!pb.includes('Entry Accounting'), 'one brand only');
+});
+
+function memDrafts() {
+  const rows = [];
+  return {
+    rows,
+    async create(d) { const r = { id: rows.length + 1, page_id: d.pageId, brand: d.brand, caption: d.caption, image_urls: d.imageUrls, schedule_at: d.scheduleAt || null, idea: d.idea || null, critic: d.critic, status: 'pending', created_at: new Date() }; rows.push(r); return r; },
+    async get(id) { return rows.find((r) => r.id === id) || null; },
+    async list({ status }) { return rows.filter((r) => !status || r.status === status); },
+    async countPending() { return rows.filter((r) => r.status === 'pending').length; },
+    async claim(id, { caption, scheduleAt, by }) { const r = rows.find((x) => x.id === id && x.status === 'pending'); if (!r) return null; Object.assign(r, { status: 'publishing', caption, schedule_at: scheduleAt, decided_by: by, decided_at: new Date() }); return { ...r }; },
+    async finish(id, v) { Object.assign(rows.find((x) => x.id === id), v); },
+    async reject(id, { by, note }) { const r = rows.find((x) => x.id === id && x.status === 'pending'); if (!r) return false; Object.assign(r, { status: 'rejected', decided_by: by, note }); return true; },
+  };
+}
+
+test('approvals: only a reviewed draft enters the queue; approve publishes once; failures are kept', async () => {
+  const drafts = memDrafts();
+  const published = [];
+  const sent = [];
+  let fail = false;
+  const ap = createApprovals({
+    drafts,
+    publish: async (pageId, p) => { if (fail) throw new Error('Meta said no'); published.push([pageId, p]); return { post_id: `${pageId}_1` }; },
+    checkWindow: (d) => { if (d.getTime() < Date.now() + 600_000) throw new Error('at least 10 minutes'); },
+    notify: { async send(t) { sent.push(t); } },
+    adminUrl: 'https://dash.example',
+  });
+  await assert.rejects(ap.submit({ pageId: '103941191433888', caption: 'x' }), /critic review is required/);
+  assert.equal(drafts.rows.length, 0);
+  const d = await ap.submit({ pageId: '103941191433888', caption: 'Тооллого', imageUrls: ['https://x.example/a.png'], critic: goodCritic });
+  assert.equal(d.brand, 'chipmo');
+  assert.match(sent[0], /#1 \(Chipmo\)/);
+  assert.match(sent[0], /dash\.example\/admin\/approvals/);
+  assert.equal(published.length, 0, 'submitting never publishes');
+
+  await assert.rejects(ap.approve(1, { caption: 'x', scheduleAt: new Date(Date.now() + 60_000), by: 'Эзэмшигч' }), /10 minutes/);
+  assert.equal(drafts.rows[0].status, 'pending', 'a bad time leaves it pending');
+  const when = new Date(Date.now() + 3600_000);
+  await ap.approve(1, { caption: 'Засварласан', scheduleAt: when, by: 'Эзэмшигч' });
+  assert.deepEqual(published, [['103941191433888', { message: 'Засварласан', imageUrls: ['https://x.example/a.png'], scheduledAt: when }]]);
+  assert.equal(drafts.rows[0].status, 'published');
+  await assert.rejects(ap.approve(1, { caption: 'x', scheduleAt: null, by: 'Эзэмшигч' }), /аль хэдийн/);
+  assert.equal(published.length, 1, 'a second click does not publish twice');
+
+  await ap.submit({ pageId: 'P9', caption: 'B', critic: goodCritic });
+  fail = true;
+  await assert.rejects(ap.approve(2, { caption: 'B', scheduleAt: null, by: 'x' }), /Meta said no/);
+  assert.equal(drafts.rows[1].status, 'failed');
+  assert.equal(drafts.rows[1].error, 'Meta said no');
+
+  await ap.submit({ pageId: 'P9', caption: 'C', critic: goodCritic });
+  await ap.reject(3, { by: 'Эзэмшигч', note: 'Өнгө нь буруу' });
+  assert.equal(drafts.rows[2].note, 'Өнгө нь буруу');
+  await assert.rejects(ap.reject(3, { by: 'x', note: '' }), /аль хэдийн/);
+});
+
+async function startAdmin() {
+  const drafts = memDrafts();
+  const approveCalls = [];
+  const office = {
+    rows: [{ agent: 'critic', status: 'working', task: 'Постер #1-г шалгаж байна <b>', note: null, progress: 60, draft_id: 1, updated_at: new Date() }],
+    async list() { return this.rows; },
+    async log() { return [{ agent: 'critic', status: 'working', task: 'Постер #1-г шалгаж байна', created_at: new Date() }]; },
+  };
+  const approvals = {
+    async approve(id, v) { approveCalls.push(['approve', id, v]); return drafts.claim(id, v); },
+    async reject(id, v) { approveCalls.push(['reject', id, v]); return drafts.reject(id, v); },
+  };
+  await drafts.create({ pageId: 'P1', brand: 'chipmo', caption: 'Caption <script>', imageUrls: ['https://x.example/a.png'], critic: goodCritic });
+  const store = {
+    users: [{ id: 1, username: 'bat', name: 'Бат', role: 'staff', active: true, password_hash: hashPassword('pass-word-123') }],
+    audits: [],
+    async stats() { return { human_conversations: 0 }; },
+    async listEvents() { return []; },
+    async audit(e) { this.audits.push(e); },
+    async getUser(id) { return this.users.find((u) => u.id === id) || null; },
+    async getUserForLogin(n) { return this.users.find((u) => u.username === n) || null; },
+    async touchLogin() {},
+  };
+  const app = express();
+  app.use(createAdminRouter({
+    secret: 's3cret', sessionKey: Buffer.alloc(32, 7), store, messenger: {}, actions: createBotActions({ store, messenger: {}, pauseHours: 24 }),
+    settings: createSettings({ store, env: {} }), notify: { async send() {} }, listPages: async () => [{ id: 'P1', name: 'Chipmo' }],
+    tzOffsetMinutes: 480, agency: { approvals, drafts, office },
+  }));
+  const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const post = (path, body, cookie) => fetch(base + path, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base, ...(cookie ? { cookie } : {}) }, body: new URLSearchParams(body).toString() });
+  const get = (path, cookie) => fetch(base + path, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+  const login = async (body) => (await post('/admin/login', body)).headers.get('set-cookie').split(';')[0];
+  return { server, post, get, login, drafts, approveCalls, store };
+}
+
+test('admin: office board and approval queue (owner approves, staff cannot)', async () => {
+  const t = await startAdmin();
+  try {
+    const owner = await t.login({ secret: 's3cret' });
+    const office = await (await t.get('/admin/office', owner)).text();
+    for (const a of AGENTS) assert.ok(office.includes(a.name), a.name);
+    assert.ok(office.includes('Постер #1-г шалгаж байна &lt;b&gt;'), 'task text is escaped');
+    assert.ok(office.includes('width:60%'));
+
+    const q = await (await t.get('/admin/approvals', owner)).text();
+    assert.ok(q.includes('Caption &lt;script&gt;') && !q.includes('Caption <script>'));
+    assert.ok(q.includes('https://x.example/a.png'));
+    assert.ok(q.includes('Шүүмжлэгч: 8/10'));
+
+    // 2026-12-22T20:00 in Ulaanbaatar is 12:00 UTC.
+    const r = await t.post('/admin/approvals/1', { decision: 'approve', caption: 'Шинэ caption', schedule_at: '2026-12-22T20:00' }, owner);
+    assert.match(r.headers.get('location'), /status=published&ok=/);
+    const [, id, v] = t.approveCalls[0];
+    assert.equal(id, 1);
+    assert.equal(v.caption, 'Шинэ caption');
+    assert.equal(v.scheduleAt.toISOString(), '2026-12-22T12:00:00.000Z');
+    assert.ok(t.store.audits.some((a) => a.action === 'draft_approve'));
+
+    const staff = await t.login({ username: 'bat', secret: 'pass-word-123' });
+    assert.equal((await t.get('/admin/approvals', staff)).status, 403);
+    assert.equal((await t.post('/admin/approvals/1', { decision: 'approve', caption: 'x' }, staff)).status, 403);
+    assert.equal((await t.get('/admin/office', staff)).status, 200, 'staff can watch the office');
+  } finally { t.server.close(); }
+});
+
+test('postgres: drafts and office tables', { skip: !process.env.TEST_DATABASE_URL && 'set TEST_DATABASE_URL to run' }, async () => {
+  process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+  process.env.MCP_SECRET ||= 'test-secret';
+  process.env.TOKEN_ENC_KEY ||= '0'.repeat(64);
+  const { pool, migrate } = await import('../src/db.js');
+  const { createDraftStore } = await import('../src/agency/drafts.js');
+  const { createOfficeStore } = await import('../src/agency/office.js');
+  try {
+    await pool.query('DROP TABLE IF EXISTS content_drafts, agency_agents, agency_log CASCADE');
+    await migrate();
+    await migrate();
+    const drafts = createDraftStore(pool);
+    const d = await drafts.create({ pageId: 'P1', brand: 'chipmo', caption: 'A', imageUrls: ['https://x/a.png'], critic: goodCritic, idea: 'i' });
+    assert.deepEqual(d.image_urls, ['https://x/a.png']);
+    assert.equal(d.critic.score, 8);
+    assert.equal(await drafts.countPending(), 1);
+    const when = new Date(Date.now() + 3600_000);
+    const [a, b] = await Promise.all([drafts.claim(d.id, { caption: 'B', scheduleAt: when, by: 'o' }), drafts.claim(d.id, { caption: 'B', scheduleAt: when, by: 'o' })]);
+    assert.equal([a, b].filter(Boolean).length, 1, 'only one click wins');
+    await drafts.finish(d.id, { status: 'published', result: { post_id: 'x' } });
+    assert.equal((await drafts.get(d.id)).result.post_id, 'x');
+    assert.equal(await drafts.reject(d.id, { by: 'o', note: 'n' }), false);
+    assert.equal((await drafts.list({ status: 'published' })).length, 1);
+
+    const office = createOfficeStore(pool);
+    await office.setStatus('critic', { status: 'working', task: 'Шалгаж байна', progress: 40 });
+    await office.setStatus('critic', { status: 'done', task: 'Тэнцсэн', progress: 100, draftId: d.id });
+    const rows = await office.list();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, 'done');
+    assert.equal(rows[0].draft_id, d.id);
+    assert.equal((await office.log(10)).length, 2);
+  } finally { await pool.end(); }
+});

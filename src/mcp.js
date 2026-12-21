@@ -11,6 +11,7 @@ import { listJobs, cancelJob } from './scheduler.js';
 import { parseTime, fmtLocal } from './time.js';
 import { config } from './config.js';
 import { registerBotTools } from './bot/mcp-tools.js';
+import { registerAgencyTools } from './agency/mcp-tools.js';
 
 const ok = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 const fail = (e) => ({ isError: true, content: [{ type: 'text', text: `Error: ${e.message}` }] });
@@ -264,6 +265,7 @@ export function buildMcpServer() {
   }));
 
   registerBotTools(server, { wrap, resolvePages });
+  registerAgencyTools(server, { wrap, resolvePages });
 
   return server;
 }

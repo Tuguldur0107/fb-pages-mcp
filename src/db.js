@@ -135,6 +135,44 @@ export async function migrate() {
     );
     CREATE INDEX IF NOT EXISTS bot_comment_replies_person_idx ON bot_comment_replies (page_id, post_id, from_id);
     CREATE INDEX IF NOT EXISTS bot_comment_replies_recent_idx ON bot_comment_replies (page_id, from_id, created_at);
+    -- Content studio: posts the agent team prepared, waiting for the owner's approval in /admin/approvals.
+    CREATE TABLE IF NOT EXISTS content_drafts (
+      id           BIGSERIAL PRIMARY KEY,
+      page_id      TEXT NOT NULL,
+      brand        TEXT,
+      caption      TEXT NOT NULL,
+      image_urls   JSONB NOT NULL DEFAULT '[]',
+      schedule_at  TIMESTAMPTZ,
+      idea         TEXT,
+      critic       JSONB,
+      created_by   TEXT,
+      status       TEXT NOT NULL DEFAULT 'pending', -- pending | publishing | published | rejected | failed
+      decided_by   TEXT,
+      decided_at   TIMESTAMPTZ,
+      note         TEXT,
+      result       JSONB,
+      error        TEXT,
+      created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS content_drafts_status_idx ON content_drafts (status, created_at);
+    -- Agency office board: each agent's latest status, and a log of status changes.
+    CREATE TABLE IF NOT EXISTS agency_agents (
+      agent       TEXT PRIMARY KEY,
+      status      TEXT NOT NULL DEFAULT 'idle',    -- working | done | waiting | idle
+      task        TEXT,
+      note        TEXT,
+      progress    INT,
+      draft_id    BIGINT,
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS agency_log (
+      id          BIGSERIAL PRIMARY KEY,
+      agent       TEXT NOT NULL,
+      status      TEXT NOT NULL,
+      task        TEXT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
     CREATE TABLE IF NOT EXISTS bot_assets (
       key            TEXT PRIMARY KEY,             -- page_id:file:sha1 -> reusable Messenger attachment_id
       attachment_id  TEXT NOT NULL,

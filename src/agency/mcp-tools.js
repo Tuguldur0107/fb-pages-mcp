@@ -1,0 +1,104 @@
+// MCP tools for the content studio. Agents can plan, render posters, report their status and
+// submit drafts; nothing here publishes. Publishing happens only when the owner approves a draft
+// in /admin/approvals.
+import { z } from 'zod';
+import { config } from '../config.js';
+import { parseTime, fmtLocal } from '../time.js';
+import { playbook } from './playbook.js';
+import { renderPoster, fetchImage, SIZES, TEMPLATES } from './poster.js';
+import { BRAND_KITS, brandKitForPage } from './brandkit.js';
+import { DRAFT_STATUSES } from './drafts.js';
+import { AGENT_KEYS, AGENT_STATUSES } from './office.js';
+import { approvals, draftStore, officeStore, savePoster } from './index.js';
+
+export function registerAgencyTools(server, { wrap, resolvePages }) {
+  server.registerTool('agency_playbook', {
+    title: 'Content studio playbook',
+    description: 'The poster team\'s roles (Санаачлагч, Копирайтер, Дизайнер, Постер эвлүүлэгч, Шүүмжлэгч), pipeline, hard rules, brand kits and the critic checklist. Read it before planning or making any Chipmo or Entry post.',
+    inputSchema: { brand: z.enum(Object.keys(BRAND_KITS)).optional().describe('Brand; omit for all brands') },
+    annotations: { readOnlyHint: true },
+  }, async ({ brand }) => ({ content: [{ type: 'text', text: playbook(brand) }] }));
+
+  server.registerTool('render_poster', {
+    title: 'Render a branded poster',
+    description: `Composes a poster PNG from a brand template, an optional background photo (e.g. a Higgsfield image URL) and Mongolian text, hosts it at a public URL and returns the image so it can be reviewed. Templates: hero (photo + big headline), offer (product, bullets, price badge), tips (numbered list). Sizes: ${Object.keys(SIZES).join(', ')}. Does not publish anything.`,
+    inputSchema: {
+      brand: z.enum(Object.keys(BRAND_KITS)),
+      template: z.enum(TEMPLATES).default('hero'),
+      size: z.enum(Object.keys(SIZES)).default('4:5'),
+      headline: z.string().min(1).max(120),
+      subhead: z.string().max(220).optional(),
+      bullets: z.array(z.string().max(140)).max(6).optional(),
+      cta: z.string().max(40).optional().describe('Button text, e.g. "Үнийн санал авах"'),
+      badge: z.string().max(28).optional().describe('Small corner label, e.g. "Шинэ" or a price'),
+      footer: z.string().max(80).optional().describe('Bottom line; defaults to the brand contact line'),
+      image_url: z.string().url().optional().describe('https URL of the background photo'),
+      return_image: z.boolean().default(true).describe('Also return the PNG so the critic can look at it'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  }, async (a) => {
+    try {
+      const image = a.image_url ? await fetchImage(a.image_url) : null;
+      const png = await renderPoster({ ...a, image });
+      const url = await savePoster(png);
+      const [w, h] = SIZES[a.size];
+      const content = [{ type: 'text', text: JSON.stringify({ url, width: w, height: h, bytes: png.length }, null, 2) }];
+      if (a.return_image) content.push({ type: 'image', data: png.toString('base64'), mimeType: 'image/png' });
+      return { content };
+    } catch (e) {
+      return { isError: true, content: [{ type: 'text', text: `Error: ${e.message}` }] };
+    }
+  });
+
+  server.registerTool('submit_for_approval', {
+    title: 'Submit a post for the owner\'s approval',
+    description: 'Puts a finished post (caption + poster URLs) in the approval queue at /admin/approvals and sends a Telegram alert. It is NOT published: the owner reviews, may edit the caption or time, and approves or rejects it. Requires the critic\'s review (score 7+, and people_mongolian, brand_ok, facts_checked all true).',
+    inputSchema: {
+      page: z.string().describe('Page id or name (one page)'),
+      caption: z.string().min(1).max(5000),
+      image_urls: z.array(z.string().url()).max(10).optional().describe('Poster URLs from render_poster'),
+      schedule_at: z.string().optional().describe(`Suggested time, e.g. "2026-12-22 20:00" (${config.defaultTz} if no offset). The owner can change it.`),
+      idea: z.string().max(1000).optional().describe('The strategist\'s idea: goal, hook, why now'),
+      critic: z.object({
+        score: z.number().min(1).max(10),
+        people_mongolian: z.boolean().describe('Every person shown is Mongolian, or no person is shown'),
+        brand_ok: z.boolean(),
+        facts_checked: z.boolean().describe('Prices, numbers and claims checked against the knowledge base'),
+        notes: z.string().max(1000).optional(),
+      }),
+    },
+    annotations: { destructiveHint: false },
+  }, wrap(async (a) => {
+    const [p] = await resolvePages([a.page]);
+    const scheduleAt = parseTime(a.schedule_at);
+    const d = await approvals.submit({
+      pageId: p.id, pageName: p.name, brand: brandKitForPage(p.id)?.key, caption: a.caption, imageUrls: a.image_urls || [],
+      scheduleAt, scheduleAtLabel: scheduleAt ? fmtLocal(scheduleAt) : '', idea: a.idea, critic: a.critic, createdBy: 'Контент студи',
+    });
+    return { draft_id: d.id, status: d.status, page: p.name, review_at: `${config.baseUrl}/admin/approvals`, note: 'Waiting for the owner\'s approval. Not published.' };
+  }));
+
+  server.registerTool('list_drafts', {
+    title: 'List content drafts',
+    description: 'Drafts in the approval queue and their outcome (pending, published, rejected with the owner\'s note, failed).',
+    inputSchema: { status: z.enum(Object.keys(DRAFT_STATUSES)).optional(), limit: z.number().int().min(1).max(100).optional() },
+    annotations: { readOnlyHint: true },
+  }, wrap(async ({ status, limit = 20 }) => ({ drafts: await draftStore.list({ status: status || null, limit }) })));
+
+  server.registerTool('agent_status', {
+    title: 'Report an agent\'s status to the office board',
+    description: `Updates one agent's desk on /admin/office. Call it when an agent starts a step (working), needs the owner (waiting) or finishes (done). Agents: ${AGENT_KEYS.join(', ')}.`,
+    inputSchema: {
+      agent: z.enum(AGENT_KEYS),
+      status: z.enum(Object.keys(AGENT_STATUSES)),
+      task: z.string().max(200).optional().describe('What the agent is doing, in Mongolian'),
+      note: z.string().max(300).optional(),
+      progress: z.number().int().min(0).max(100).optional(),
+      draft_id: z.number().int().optional(),
+    },
+    annotations: { destructiveHint: false },
+  }, wrap(async (a) => {
+    await officeStore.setStatus(a.agent, { status: a.status, task: a.task || null, note: a.note || null, progress: a.progress ?? null, draftId: a.draft_id ?? null });
+    return { ok: true, board: `${config.baseUrl}/admin/office` };
+  }));
+}

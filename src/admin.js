@@ -11,6 +11,8 @@ import { ICE_ANSWER_DRAFTS, getIceAnswers, saveIceAnswers } from './bot/settings
 import { BIZPRO_ALL, MAX_ATTACHMENTS, MAX_FILE_BYTES, cleanRefs, checkUpload, bizproUrl } from './bot/attachments.js';
 import { esc, fmtTime, ago, icon, layout, bare, flash, empty, kpi, avatar, barChart, legend } from './admin/ui.js';
 import { hashPassword, verifyPassword, passwordProblem, createLoginLimiter } from './admin/auth.js';
+import { AGENTS, AGENT_STATUSES } from './agency/office.js';
+import { DRAFT_STATUSES } from './agency/drafts.js';
 
 export { barChart } from './admin/ui.js';
 
@@ -42,7 +44,7 @@ function lastDays(n, tzMin) {
  *         fbLogin: { appId, graphVersion, exchange(code, redirectUri), me(token) } | null, publicBase }
  */
 export function createAdminRouter(deps) {
-  const { secret, sessionKey, store, messenger, actions, settings, notify, listPages, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0, fbLogin = null, publicBase = '', appHooks = null } = deps;
+  const { secret, sessionKey, store, messenger, actions, settings, notify, listPages, agency = null, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0, fbLogin = null, publicBase = '', appHooks = null } = deps;
   const brandOf = deps.brandForPage || brandForPage;
   const r = express.Router();
   const t = (x) => fmtTime(x, tzOffsetMinutes);
@@ -207,7 +209,7 @@ export function createAdminRouter(deps) {
   // Owner-only areas: settings, pages, accounts, the audit log, deleting customer data.
   const ownerOnly = (req, res, next) => (req.user?.role === 'owner' ? next()
     : res.status(403).send(layout('Эрх хүрэлцэхгүй', `<div class="card">${empty(icon.help, 'Энэ хэсэг зөвхөн эзэмшигчид', 'Эрх хэрэгтэй бол эзэмшигчээс асууна уу.')}</div>`, { user: req.user })));
-  for (const path of ['/admin/auto', '/admin/pages', '/admin/users', '/admin/audit', '/admin/notify', '/admin/files']) r.use(path, ownerOnly);
+  for (const path of ['/admin/approvals', '/admin/auto', '/admin/pages', '/admin/users', '/admin/audit', '/admin/notify', '/admin/files']) r.use(path, ownerOnly);
   r.use('/admin/c/:id/delete', ownerOnly);
 
   r.post('/admin/logout', async (req, res) => { await log(req, 'logout'); setCookie(res, '', 0); res.redirect(303, '/admin/login'); });
@@ -215,7 +217,8 @@ export function createAdminRouter(deps) {
   // Sidebar counters: chats waiting for staff and open questions.
   const badges = async () => {
     const [today, open] = await Promise.all([store.stats(dayStart()), store.listEvents({ kinds: ['unknown', 'handoff'], resolved: false, limit: 100 })]);
-    return { chats: today.human_conversations || '', questions: open.length ? (open.length >= 100 ? '99+' : open.length) : '' };
+    const drafts = agency ? await agency.drafts.countPending().catch(() => 0) : 0;
+    return { chats: today.human_conversations || '', questions: open.length ? (open.length >= 100 ? '99+' : open.length) : '', approvals: drafts || '' };
   };
   const page = async (res, title, body, opts = {}) => res.send(layout(title, body, { ...opts, user: res.locals.user, badges: await badges() }));
 
@@ -686,7 +689,7 @@ export function createAdminRouter(deps) {
   const ACTION_LABEL = {
     login: 'Нэвтэрсэн', logout: 'Гарсан', reply: 'Хариу бичсэн', pause: 'Ботыг зогсоосон', resume: 'Ботыг үргэлжлүүлсэн', delete_customer_data: 'Харилцагчийн өгөгдөл устгасан',
     lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
-    take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', app_feed_subscribe: 'Meta аппад коммент холбосон', file_upload: 'Файл оруулсан', file_delete: 'Файл устгасан', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
+    take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', app_feed_subscribe: 'Meta аппад коммент холбосон', file_upload: 'Файл оруулсан', draft_approve: 'Пост баталсан', draft_reject: 'Пост татгалзсан', file_delete: 'Файл устгасан', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
     fb_request: 'Facebook-ээр нэвтрэх хүсэлт илгээсэн', user_approve: 'Нэвтрэх хүсэлт баталсан', user_reject: 'Нэвтрэх хүсэлт татгалзсан',
   };
   r.get('/admin/audit', wrap(async (req, res) => {
@@ -699,6 +702,94 @@ export function createAdminRouter(deps) {
       ${rows.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td>${esc(x.user_name)}</td><td>${esc(ACTION_LABEL[x.action] || x.action)}</td>
         <td>${/^chat \d+$/.test(x.target || '') ? `<a href="/admin/c/${esc(x.target.slice(5))}">${esc(x.target)}</a>` : esc(x.target || '')}</td><td class="muted hide-m">${esc((x.detail || '').slice(0, 160))}</td></tr>`).join('')}</table></div>`
     : empty(icon.check, 'Бүртгэл алга')}</div></div>`, { active: 'audit', sub: 'Сүүлийн 300 үйлдэл' });
+  }));
+
+
+  // ---------- Agency: office board and the approval queue for the content studio ----------
+  const BOT_SVG = '<svg viewBox="0 0 34 34" aria-hidden="true"><rect x="5" y="8" width="24" height="19" rx="8" fill="var(--border)"/><rect x="9" y="13" width="16" height="8" rx="4" fill="var(--text)"/><circle class="eye" cx="13.5" cy="17" r="2"/><circle class="eye" cx="20.5" cy="17" r="2"/><path d="M17 8V4" stroke="var(--border)" stroke-width="2"/><circle cx="17" cy="3.5" r="2" fill="var(--s)"/></svg>';
+  const PHASE = { 0: 'Идэвхтэй', 1: '1-р үе', 2: '2-р үе', 3: '3-р үе', 4: '4-р үе', 5: '5-р үе' };
+  // datetime-local value ("2026-12-22T20:00") is local time; this turns it into a Date.
+  const fromLocal = (v) => {
+    if (!v) return null;
+    const ms = Date.parse(`${String(v).slice(0, 16)}:00Z`);
+    if (Number.isNaN(ms)) throw new Error('Цаг буруу байна.');
+    return new Date(ms - tzOffsetMinutes * 60_000);
+  };
+  const toLocal = (d) => (d ? new Date(new Date(d).getTime() + tzOffsetMinutes * 60_000).toISOString().slice(0, 16) : '');
+
+  r.get('/admin/office', wrap(async (req, res) => {
+    if (!agency) return page(res, 'Агентлаг', `<div class="card">${empty(icon.office, 'Агентлаг тохируулаагүй байна')}</div>`, { active: 'office' });
+    const [rows, logRows, pending] = await Promise.all([agency.office.list(), agency.office.log(30), agency.drafts.countPending()]);
+    const by = new Map(rows.map((x) => [x.agent, x]));
+    const count = { working: 0, done: 0, waiting: 0, idle: 0 };
+    const desks = AGENTS.map((a) => {
+      const v = by.get(a.key);
+      let s = v && AGENT_STATUSES[v.status] ? v.status : 'idle';
+      if (a.key === 'support' && !v) s = 'working';
+      count[s]++;
+      const later = a.phase > 1 && !v;
+      const task = v?.task || (a.key === 'support' && !v ? 'Messenger чат, комментод хариулж байна' : later ? `${PHASE[a.phase]}-д нэмэгдэнэ` : 'Даалгавар хүлээж байна');
+      const prog = Number.isFinite(v?.progress) ? Math.max(0, Math.min(100, v.progress)) : null;
+      return `<article class="desk${later ? ' later' : ''}" data-s="${s}">
+        <div class="who"><div class="bot">${BOT_SVG}</div><div><b>${esc(a.name)}</b><span>${esc(a.role)}</span></div></div>
+        <div class="row"><span class="st">${esc(AGENT_STATUSES[s])}</span>${s === 'working' ? '<span class="typing"><i></i><i></i><i></i></span>' : ''}<span class="muted" style="margin-left:auto">${esc(PHASE[a.phase])}</span></div>
+        <div class="task">${esc(task)}</div>${v?.note ? `<div class="muted">${esc(v.note)}</div>` : ''}
+        ${prog !== null ? `<div class="bar"><i style="width:${prog}%"></i></div>` : ''}
+        <div class="muted">${v ? `${esc(rel(v.updated_at))}${v.draft_id ? ` · <a href="/admin/approvals">пост #${esc(v.draft_id)}</a>` : ''}` : '&nbsp;'}</div></article>`;
+    }).join('');
+    const name = new Map(AGENTS.map((a) => [a.key, a.name]));
+    const kpis = `<div class="kpis k4">${kpi('Ажиллаж байна', count.working)}${kpi('Хүлээгдэж байна', count.waiting)}${kpi('Дууссан', count.done)}${kpi('Таны зөвшөөрөл хүлээж буй пост', pending, { href: '/admin/approvals' })}</div>`;
+    const timeline = logRows.length ? `<div class="tbl"><table>${logRows.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td><b>${esc(name.get(x.agent) || x.agent)}</b></td><td>${esc(AGENT_STATUSES[x.status] || x.status)}${x.task ? `. ${esc(x.task)}` : ''}</td></tr>`).join('')}</table></div>` : empty(icon.check, 'Одоогоор өөрчлөлт алга');
+    await page(res, 'Агентлагийн оффис', `<div class="stack">${kpis}<div class="office">${desks}</div>
+      <div class="card"><h3 style="margin:0 0 10px">Сүүлийн өөрчлөлтүүд</h3>${timeline}</div>
+      <p class="muted">Агентууд ажлын алхам бүрд төлвөө шинэчилнэ. Хуудас 30 секунд тутам шинэчлэгдэнэ.</p></div>
+      <script>setTimeout(()=>location.reload(),30000)</script>`, { active: 'office', sub: 'Агент бүрийн одоогийн ажил' });
+  }));
+
+  r.get('/admin/approvals', wrap(async (req, res) => {
+    if (!agency) return page(res, 'Зөвшөөрөл', `<div class="card">${empty(icon.approve, 'Агентлаг тохируулаагүй байна')}</div>`, { active: 'approvals' });
+    const tab = DRAFT_STATUSES[req.query.status] ? req.query.status : 'pending';
+    const [rows, pages] = await Promise.all([agency.drafts.list({ status: tab, limit: 50 }), listPages().catch(() => [])]);
+    const pageName = new Map(pages.map((p) => [p.id, p.name]));
+    const tabs = `<div class="chips">${Object.entries(DRAFT_STATUSES).map(([k, l]) => `<a class="chip${k === tab ? ' on' : ''}" href="/admin/approvals?status=${k}">${esc(l)}</a>`).join('')}</div>`;
+    const imgs = (d) => (d.image_urls || []).map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Постер" loading="lazy"></a>`).join('') || '<div class="muted">Зураггүй пост</div>';
+    const criticLine = (c) => (c ? `Шүүмжлэгч: ${esc(c.score)}/10${c.notes ? ` · ${esc(c.notes)}` : ''}` : '');
+    const card = (d) => `<div class="card"><div class="draft"><div class="thumbs">${imgs(d)}</div><div class="stack">
+      <div class="row"><b>#${esc(d.id)} · ${esc(pageName.get(d.page_id) || d.brand || d.page_id)}</b><span class="pill">${esc(DRAFT_STATUSES[d.status] || d.status)}</span><span class="muted" style="margin-left:auto">${esc(rel(d.created_at))}</span></div>
+      ${d.idea ? `<div class="muted">Санаа: ${esc(d.idea)}</div>` : ''}${d.critic ? `<div class="muted">${criticLine(d.critic)}</div>` : ''}
+      ${d.status === 'pending' ? `<form method="post" action="/admin/approvals/${esc(d.id)}" class="stack">
+        <label class="field"><span>Caption</span><textarea name="caption" maxlength="5000">${esc(d.caption)}</textarea></label>
+        <label class="field"><span>Нийтлэх цаг (Улаанбаатар). Хоосон бол батлахад шууд нийтэлнэ.</span><input type="datetime-local" name="schedule_at" value="${esc(toLocal(d.schedule_at))}"></label>
+        <label class="field"><span>Татгалзах шалтгаан (агентууд дараагийн удаа засна)</span><input name="note" maxlength="500"></label>
+        <div class="row"><button name="decision" value="approve">${icon.check}Батлах</button><button class="sec" name="decision" value="reject">Татгалзах</button></div></form>`
+    : `<div style="white-space:pre-wrap">${esc(d.caption)}</div>
+      <div class="muted">${d.decided_by ? `${esc(d.decided_by)} · ${esc(t(d.decided_at))}` : ''}${d.schedule_at ? ` · Нийтлэх: ${esc(t(d.schedule_at))}` : ''}</div>
+      ${d.note ? `<div class="note">${esc(d.note)}</div>` : ''}${d.error ? `<div class="flash err">${esc(d.error)}</div>` : ''}`}
+    </div></div></div>`;
+    await page(res, 'Зөвшөөрөл', `${flash(req.query)}<div class="stack">${tabs}
+      ${rows.length ? rows.map(card).join('') : `<div class="card">${empty(icon.approve, tab === 'pending' ? 'Зөвшөөрөл хүлээж буй пост алга' : 'Пост алга')}</div>`}
+      <p class="muted">Агентууд пост бэлдэж энд оруулна. Таны батласан пост л Facebook-т нийтлэгдэнэ.</p></div>`, { active: 'approvals', sub: 'Контент студийн бэлдсэн постууд' });
+  }));
+
+  r.post('/admin/approvals/:id', wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!agency || !Number.isInteger(id) || id <= 0) return res.status(400).send('Bad id');
+    const by = req.user?.name || 'Эзэмшигч';
+    try {
+      if (req.body.decision === 'reject') {
+        await agency.approvals.reject(id, { by, note: String(req.body.note || '').slice(0, 500) });
+        await log(req, 'draft_reject', `post ${id}`, req.body.note || null);
+        return back(res, '/admin/approvals', 'ok', `#${id} постыг татгалзлаа.`);
+      }
+      const caption = String(req.body.caption || '').trim();
+      if (!caption) return back(res, '/admin/approvals', 'err', 'Caption хоосон байна.');
+      const scheduleAt = fromLocal(req.body.schedule_at);
+      await agency.approvals.approve(id, { caption: caption.slice(0, 5000), scheduleAt, by });
+      await log(req, 'draft_approve', `post ${id}`, scheduleAt ? `scheduled ${t(scheduleAt)}` : 'now');
+      return back(res, '/admin/approvals?status=published', 'ok', scheduleAt ? `#${id} пост ${t(scheduleAt)}-д нийтлэгдэхээр хуваарьт орлоо.` : `#${id} пост нийтлэгдлээ.`);
+    } catch (e) {
+      return back(res, '/admin/approvals', 'err', e.message);
+    }
   }));
 
   // Phone menu: every section in one list.
