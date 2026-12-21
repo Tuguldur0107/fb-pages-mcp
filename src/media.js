@@ -94,14 +94,18 @@ export async function composeVideo({
   const tmp = await fs.mkdtemp(path.join(config.mediaDir, 'tmp-'));
   try {
     const v = path.join(tmp, 'v');
-    const clips = (videoUrls && videoUrls.length ? videoUrls : [videoUrl]).filter(Boolean);
+    // Each clip is a URL or { url, start, end } (seconds within that clip).
+    const clips = (videoUrls && videoUrls.length ? videoUrls : [videoUrl]).filter(Boolean)
+      .map((c) => (typeof c === 'string' ? { url: c } : c));
     if (!clips.length) throw new Error('A video_url is needed.');
-    if (clips.length === 1) await download(clips[0], v);
+    const cut = (c) => (c.start != null || c.end != null);
+    if (clips.length === 1 && !cut(clips[0])) await download(clips[0].url, v);
     else {
       // Several clips: bring each to 1080x1920 at 30 fps and join them in order (their own audio is dropped).
       const parts = [];
-      for (const [i, url] of clips.entries()) { const f = path.join(tmp, `c${i}`); await download(url, f); parts.push(f); }
-      const norm = parts.map((_, i) => `[${i}:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[c${i}]`);
+      for (const [i, c] of clips.entries()) { const f = path.join(tmp, `c${i}`); await download(c.url, f); parts.push(f); }
+      const trim = (c) => (cut(c) ? `trim=${c.start != null ? `start=${Number(c.start)}` : ''}${c.start != null && c.end != null ? ':' : ''}${c.end != null ? `end=${Number(c.end)}` : ''},setpts=PTS-STARTPTS,` : '');
+      const norm = parts.map((_, i) => `[${i}:v]${trim(clips[i])}scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[c${i}]`);
       const join = `${parts.map((_, i) => `[c${i}]`).join('')}concat=n=${parts.length}:v=1:a=0[out]`;
       await run('ffmpeg', ['-y', ...parts.flatMap((f) => ['-i', f]), '-filter_complex', [...norm, join].join(';'), '-map', '[out]',
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-f', 'mp4', v]);
@@ -223,18 +227,7 @@ export async function videoFrames(videoUrl, { count = 4, width = 540 } = {}) {
   const tmp = await fs.mkdtemp(path.join(config.mediaDir, 'tmp-'));
   try {
     const v = path.join(tmp, 'v');
-    const clips = (videoUrls && videoUrls.length ? videoUrls : [videoUrl]).filter(Boolean);
-    if (!clips.length) throw new Error('A video_url is needed.');
-    if (clips.length === 1) await download(clips[0], v);
-    else {
-      // Several clips: bring each to 1080x1920 at 30 fps and join them in order (their own audio is dropped).
-      const parts = [];
-      for (const [i, url] of clips.entries()) { const f = path.join(tmp, `c${i}`); await download(url, f); parts.push(f); }
-      const norm = parts.map((_, i) => `[${i}:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[c${i}]`);
-      const join = `${parts.map((_, i) => `[c${i}]`).join('')}concat=n=${parts.length}:v=1:a=0[out]`;
-      await run('ffmpeg', ['-y', ...parts.flatMap((f) => ['-i', f]), '-filter_complex', [...norm, join].join(';'), '-map', '[out]',
-        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-f', 'mp4', v]);
-    }
+    await download(videoUrl, v);
     return await framesFromFile(v, tmp, { count, width });
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
@@ -247,18 +240,7 @@ export async function previewVideo(videoUrl, { width = 360, maxSeconds = 60 } = 
   const tmp = await fs.mkdtemp(path.join(config.mediaDir, 'tmp-'));
   try {
     const v = path.join(tmp, 'v');
-    const clips = (videoUrls && videoUrls.length ? videoUrls : [videoUrl]).filter(Boolean);
-    if (!clips.length) throw new Error('A video_url is needed.');
-    if (clips.length === 1) await download(clips[0], v);
-    else {
-      // Several clips: bring each to 1080x1920 at 30 fps and join them in order (their own audio is dropped).
-      const parts = [];
-      for (const [i, url] of clips.entries()) { const f = path.join(tmp, `c${i}`); await download(url, f); parts.push(f); }
-      const norm = parts.map((_, i) => `[${i}:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[c${i}]`);
-      const join = `${parts.map((_, i) => `[c${i}]`).join('')}concat=n=${parts.length}:v=1:a=0[out]`;
-      await run('ffmpeg', ['-y', ...parts.flatMap((f) => ['-i', f]), '-filter_complex', [...norm, join].join(';'), '-map', '[out]',
-        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-f', 'mp4', v]);
-    }
+    await download(videoUrl, v);
     const out = path.join(tmp, 'p.mp4');
     await run('ffmpeg', ['-y', '-i', v, '-t', String(maxSeconds), '-vf', `scale=${Math.round(width)}:-2,fps=24`,
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '32', '-profile:v', 'main', '-pix_fmt', 'yuv420p',

@@ -129,6 +129,11 @@ export function buildMcpServer() {
     inputSchema: {
       video_url: z.string().url().optional().describe('One video. Give this or video_urls.'),
       video_urls: z.array(z.string().url()).min(1).max(6).optional().describe('Several clips joined in this order (e.g. three 5-second Higgsfield clips), each fitted to 9:16. Their own audio is dropped. Use instead of video_url.'),
+      clips: z.array(z.object({
+        url: z.string().url(),
+        start: z.number().min(0).optional().describe('Seconds into this clip to start from (default 0)'),
+        end: z.number().min(0).optional().describe('Seconds into this clip to stop at (default its end)'),
+      })).min(1).max(6).optional().describe('Like video_urls, but each clip can be cut to a part (e.g. only the seconds where the host scans). Use instead of video_url / video_urls.'),
       voice_url: z.string().url().optional(),
       music_url: z.string().url().optional(),
       original_volume: z.number().min(0).max(2).optional().describe('Volume of the video\'s own audio, 0 = mute (default 0). Only set >0 if the video has an audio track.'),
@@ -153,7 +158,8 @@ export function buildMcpServer() {
     },
     annotations: { readOnlyHint: false, openWorldHint: true },
   }, wrap(async (a) => {
-    if (!a.video_url && !(a.video_urls && a.video_urls.length)) throw new Error('Give video_url or video_urls.');
+    if (!a.video_url && !(a.video_urls && a.video_urls.length) && !(a.clips && a.clips.length)) throw new Error('Give video_url, video_urls or clips.');
+    for (const c of a.clips || []) if (c.start != null && c.end != null && c.end <= c.start) throw new Error('A clip\'s end must be after its start.');
     const subs = a.subtitles || [];
     const problems = subtitleProblems(subs);
     if (problems.length) throw new Error(problems.join('; '));
@@ -167,7 +173,7 @@ export function buildMcpServer() {
         subOverlays.push({ imagePath: file, position: 'bottom-center', start: sub.start, end: sub.end, margin: a.subtitle_bottom ?? 320 });
       }
       return await composeVideo({
-        videoUrl: a.video_url, videoUrls: a.video_urls, voiceUrl: a.voice_url, musicUrl: a.music_url,
+        videoUrl: a.video_url, videoUrls: a.clips ? a.clips : a.video_urls, voiceUrl: a.voice_url, musicUrl: a.music_url,
         originalVolume: a.original_volume ?? 0, musicVolume: a.music_volume ?? 0.15,
         fit9x16: a.fit_9x16 ?? true, endWithVoice: a.end_with_voice ?? false,
         voiceSpeed: a.voice_speed ?? 1,
