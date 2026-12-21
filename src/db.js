@@ -173,6 +173,9 @@ export async function migrate() {
       task        TEXT,
       created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE agency_log ADD COLUMN IF NOT EXISTS note TEXT;
+    ALTER TABLE agency_log ADD COLUMN IF NOT EXISTS draft_id BIGINT;
+    CREATE INDEX IF NOT EXISTS agency_log_agent_idx ON agency_log (agent, id DESC);
     CREATE TABLE IF NOT EXISTS bot_assets (
       key            TEXT PRIMARY KEY,             -- page_id:file:sha1 -> reusable Messenger attachment_id
       attachment_id  TEXT NOT NULL,

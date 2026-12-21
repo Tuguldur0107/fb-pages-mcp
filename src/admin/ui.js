@@ -148,6 +148,7 @@ details.danger{padding:0 18px 12px;font-size:13px;color:var(--text-2)}details.da
 .desk{--s:var(--text-2);background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:8px;box-shadow:var(--shadow);border-top:4px solid var(--s)}
 .desk[data-s=working]{--s:var(--accent)}.desk[data-s=done]{--s:var(--good)}.desk[data-s=waiting]{--s:var(--warn)}.desk.later{opacity:.55}
 .desk .who{display:flex;gap:12px;align-items:center}.desk .who b{display:block}.desk .who span{font-size:12px;color:var(--text-2)}
+.desk a.who{color:inherit;text-decoration:none}.desk a.who:hover b{text-decoration:underline}
 .bot{width:46px;height:46px;flex:none;border-radius:14px;background:var(--surface-2);display:grid;place-items:center;position:relative}
 .bot svg{width:34px;height:34px}.bot .eye{fill:var(--s)}
 .desk[data-s=working] .bot .eye{animation:blink 1.4s infinite}
