@@ -5,7 +5,7 @@ import { brandKitForPage } from './brandkit.js';
 export const DRAFT_STATUSES = {
   pending: 'Хүлээгдэж буй',
   publishing: 'Нийтэлж байна',
-  published: 'Нийтэлсэн',
+  published: 'Батлагдсан',
   rejected: 'Татгалзсан',
   failed: 'Алдаа гарсан',
 };

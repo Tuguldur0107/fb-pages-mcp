@@ -787,9 +787,12 @@ export function createAdminRouter(deps) {
     const pageName = new Map(pages.map((p) => [p.id, p.name]));
     const tabs = `<div class="chips">${Object.entries(DRAFT_STATUSES).map(([k, l]) => `<a class="chip${k === tab ? ' on' : ''}" href="/admin/approvals?status=${k}">${esc(l)}</a>`).join('')}</div>`;
     const imgs = (d) => (d.image_urls || []).map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Постер" loading="lazy"></a>`).join('') || '<div class="muted">Зураггүй пост</div>';
+    // An approved post that Meta holds for a later time reads "Товлогдсон", not "Нийтэлсэн".
+    const draftLabel = (d) => (d.status === 'published' && d.result?.scheduled && d.schedule_at && new Date(d.schedule_at) > new Date()
+      ? `Товлогдсон · ${t(d.schedule_at)}` : d.status === 'published' ? 'Нийтэлсэн' : DRAFT_STATUSES[d.status] || d.status);
     const criticLine = (c) => (c ? `Шүүмжлэгч: ${esc(c.score)}/10${c.notes ? ` · ${esc(c.notes)}` : ''}` : '');
     const card = (d) => `<div class="card"><div class="draft"><div class="thumbs">${imgs(d)}</div><div class="stack">
-      <div class="row"><b>#${esc(d.id)} · ${esc(pageName.get(d.page_id) || d.brand || d.page_id)}</b><span class="pill">${esc(DRAFT_STATUSES[d.status] || d.status)}</span><span class="muted" style="margin-left:auto">${esc(rel(d.created_at))}</span></div>
+      <div class="row"><b>#${esc(d.id)} · ${esc(pageName.get(d.page_id) || d.brand || d.page_id)}</b><span class="pill">${esc(draftLabel(d))}</span><span class="muted" style="margin-left:auto">${esc(rel(d.created_at))}</span></div>
       ${d.idea ? `<div class="muted">Санаа: ${esc(d.idea)}</div>` : ''}${d.critic ? `<div class="muted">${criticLine(d.critic)}</div>` : ''}
       ${d.status === 'pending' ? `<form method="post" action="/admin/approvals/${esc(d.id)}" class="stack">
         <label class="field"><span>Caption</span><textarea name="caption" maxlength="5000">${esc(d.caption)}</textarea></label>

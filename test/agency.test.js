@@ -191,6 +191,13 @@ test('admin: office board and approval queue (owner approves, staff cannot)', as
     assert.equal(v.scheduleAt.toISOString(), '2026-12-22T12:00:00.000Z');
     assert.ok(t.store.audits.some((a) => a.action === 'draft_approve'));
 
+    // Meta holds the approved post for later: the queue says "Товлогдсон", not "Нийтэлсэн".
+    await t.drafts.finish(1, { status: 'published', result: { post_id: 'P1_1', scheduled: true }, schedule_at: new Date(Date.now() + 86400_000) });
+    const sched = await (await t.get('/admin/approvals?status=published', owner)).text();
+    assert.ok(sched.includes('Товлогдсон · ') && !sched.includes('>Нийтэлсэн<'));
+    await t.drafts.finish(1, { schedule_at: new Date(Date.now() - 60_000) });
+    assert.ok((await (await t.get('/admin/approvals?status=published', owner)).text()).includes('>Нийтэлсэн<'), 'past time reads as published');
+
     const staff = await t.login({ username: 'bat', secret: 'pass-word-123' });
     assert.equal((await t.get('/admin/approvals', staff)).status, 403);
     assert.equal((await t.post('/admin/approvals/1', { decision: 'approve', caption: 'x' }, staff)).status, 403);
