@@ -127,7 +127,8 @@ export function buildMcpServer() {
     title: 'Combine video + voiceover + music',
     description: 'Downloads a video (e.g. from Higgsfield) and mixes in a voiceover (e.g. ElevenLabs) and/or music, re-encodes to Reels-ready MP4 (1080x1920, H.264/AAC, 30 fps) and returns a public URL to pass to publish_reel / publish_story / publish_post. Files are kept 14 days.',
     inputSchema: {
-      video_url: z.string().url(),
+      video_url: z.string().url().optional().describe('One video. Give this or video_urls.'),
+      video_urls: z.array(z.string().url()).min(1).max(6).optional().describe('Several clips joined in this order (e.g. three 5-second Higgsfield clips), each fitted to 9:16. Their own audio is dropped. Use instead of video_url.'),
       voice_url: z.string().url().optional(),
       music_url: z.string().url().optional(),
       original_volume: z.number().min(0).max(2).optional().describe('Volume of the video\'s own audio, 0 = mute (default 0). Only set >0 if the video has an audio track.'),
@@ -152,6 +153,7 @@ export function buildMcpServer() {
     },
     annotations: { readOnlyHint: false, openWorldHint: true },
   }, wrap(async (a) => {
+    if (!a.video_url && !(a.video_urls && a.video_urls.length)) throw new Error('Give video_url or video_urls.');
     const subs = a.subtitles || [];
     const problems = subtitleProblems(subs);
     if (problems.length) throw new Error(problems.join('; '));
@@ -165,7 +167,7 @@ export function buildMcpServer() {
         subOverlays.push({ imagePath: file, position: 'bottom-center', start: sub.start, end: sub.end, margin: a.subtitle_bottom ?? 320 });
       }
       return await composeVideo({
-        videoUrl: a.video_url, voiceUrl: a.voice_url, musicUrl: a.music_url,
+        videoUrl: a.video_url, videoUrls: a.video_urls, voiceUrl: a.voice_url, musicUrl: a.music_url,
         originalVolume: a.original_volume ?? 0, musicVolume: a.music_volume ?? 0.15,
         fit9x16: a.fit_9x16 ?? true, endWithVoice: a.end_with_voice ?? false,
         voiceSpeed: a.voice_speed ?? 1,
