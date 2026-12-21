@@ -39,18 +39,20 @@ export const BRAND_KITS = {
     key: 'entry',
     name: 'Entry Accounting',
     pageIds: ['1311047612094128'],
-    // [ЛИЛ ШАЛГАНА] Entry-ийн албан ёсны өнгө, лого ирээгүй тул түр өнгө.
+    // From the Entry Design System (entry-landing src/styles/site-tokens.css): the app's dark theme
+    // (ink #0D0D10…#303039) with the violet brand accent #A78BFA; the logo is src/app/icon.svg.
     colors: {
-      primary: '#0F3D3E',
-      primary2: '#145A5C',
-      accent: '#2BB673',
-      paper: '#F3F7F5',
-      ink: '#1E2B2C',
-      muted: '#5F6F70',
+      primary: '#131318', // ink-900, dark background
+      primary2: '#25252D', // ink-800
+      accent: '#A78BFA', // violet, dark-mode brand
+      onAccent: '#131318', // dark text on violet (white on violet is too faint)
+      paper: '#F6F7F9',
+      ink: '#1B1D24',
+      muted: '#6B7080',
       onPrimary: '#FFFFFF',
     },
-    logo: null,
-    logoOnDark: null,
+    logo: 'entry-logo.png',
+    logoOnDark: 'entry-logo.png',
     wordmark: 'Entry',
     tagline: 'AI нягтлан бодох бүртгэл',
     contact: 'entry.mn',
