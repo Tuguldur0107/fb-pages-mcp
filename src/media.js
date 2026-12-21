@@ -214,6 +214,23 @@ export async function videoFrames(videoUrl, { count = 4, width = 540 } = {}) {
   }
 }
 
+/** A small MP4 preview of a video (about 360 px wide, low bitrate) for pages that can only show inline data. */
+export async function previewVideo(videoUrl, { width = 360, maxSeconds = 60 } = {}) {
+  await ensureMediaDir();
+  const tmp = await fs.mkdtemp(path.join(config.mediaDir, 'tmp-'));
+  try {
+    const v = path.join(tmp, 'v');
+    await download(videoUrl, v);
+    const out = path.join(tmp, 'p.mp4');
+    await run('ffmpeg', ['-y', '-i', v, '-t', String(maxSeconds), '-vf', `scale=${Math.round(width)}:-2,fps=24`,
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '32', '-profile:v', 'main', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '48k', '-ac', '1', '-movflags', '+faststart', out]);
+    return await fs.readFile(out);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+}
+
 export async function cleanupOldMedia() {
   try {
     const files = await fs.readdir(config.mediaDir);

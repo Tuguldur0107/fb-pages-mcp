@@ -159,7 +159,7 @@ async function hero(ctx, kit, W, H, o, pad) {
     decor(ctx, kit, W, H);
   }
   await brandMark(ctx, kit, M, M + pad.top, { dark: true });
-  if (o.badge) pill(ctx, o.badge, W - M, M + pad.top + 4, { bg: c.accent, fg: '#fff', size: 28, alignRight: true });
+  if (o.badge) pill(ctx, o.badge, W - M, M + pad.top + 4, { bg: c.accent, fg: c.onAccent || '#fff', size: 28, alignRight: true });
 
   const width = W - 2 * M;
   const head = fit(ctx, o.headline, 'InterX', { max: 96, min: 52, width, maxLines: 3 });
@@ -172,7 +172,7 @@ async function hero(ctx, kit, W, H, o, pad) {
   y -= blockH(head, 1.08);
   y = drawLines(ctx, head, M, y, { face: 'InterX', color: c.onPrimary, lh: 1.08 });
   if (sub) { y += 22; y = drawLines(ctx, sub, M, y, { face: 'InterM', color: hexA('#FFFFFF', 0.88), lh: 1.3 }); }
-  if (o.cta) { y += 34; pill(ctx, o.cta, M, y, { bg: c.accent, fg: '#fff', size: 30 }); }
+  if (o.cta) { y += 34; pill(ctx, o.cta, M, y, { bg: c.accent, fg: c.onAccent || '#fff', size: 30 }); }
   ctx.fillStyle = hexA('#FFFFFF', 0.25); ctx.fillRect(M, footerY - 8, width, 2);
   ctx.font = font('InterM', 26); ctx.fillStyle = hexA('#FFFFFF', 0.85); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
   ctx.fillText(o.footer, M, footerY + 6);
@@ -180,7 +180,7 @@ async function hero(ctx, kit, W, H, o, pad) {
 
 function check(ctx, x, y, r, c) {
   ctx.fillStyle = c.accent; ctx.beginPath(); ctx.arc(x + r, y + r, r, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = '#fff'; ctx.lineWidth = r * 0.28; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.strokeStyle = c.onAccent || '#fff'; ctx.lineWidth = r * 0.28; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   ctx.beginPath(); ctx.moveTo(x + r * 0.55, y + r * 1.02); ctx.lineTo(x + r * 0.88, y + r * 1.35); ctx.lineTo(x + r * 1.48, y + r * 0.7); ctx.stroke();
 }
 
@@ -207,7 +207,7 @@ async function offer(ctx, kit, W, H, o, pad) {
   const width = W - 2 * M;
   const top = M + pad.top;
   await brandMark(ctx, kit, M, top, { dark: false, h: 64 });
-  if (o.badge) pill(ctx, o.badge, W - M, top + 2, { bg: c.accent, fg: '#fff', size: 26, alignRight: true });
+  if (o.badge) pill(ctx, o.badge, W - M, top + 2, { bg: c.accent, fg: c.onAccent || '#fff', size: 26, alignRight: true });
   const footerH = 96;
   const regionTop = top + 64 + 40;
   const regionBottom = H - footerH - pad.bottom - 44;
@@ -247,7 +247,7 @@ async function offer(ctx, kit, W, H, o, pad) {
     check(ctx, M, y + 2, size * 0.55, c);
     y = drawLines(ctx, { lines, size }, M + 64, y, { face: 'InterM', color: c.ink, lh: 1.3 }) + 22;
   });
-  if (o.cta) pill(ctx, o.cta, M, y + 34 - 22, { bg: c.primary, fg: '#fff', size: 30 });
+  if (o.cta) pill(ctx, o.cta, M, y + 34 - 22, { bg: c.primary, fg: c.onPrimary || '#fff', size: 30 });
   ctx.fillStyle = c.primary; ctx.fillRect(0, H - footerH - pad.bottom, W, footerH + pad.bottom);
   ctx.font = font('InterS', 28); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(o.footer, W / 2, H - pad.bottom - footerH / 2);
@@ -263,7 +263,7 @@ async function tips(ctx, kit, W, H, o, pad) {
   const width = W - 2 * M;
   const top = M + pad.top;
   await brandMark(ctx, kit, M, top, { dark: true, h: 64 });
-  if (o.badge) pill(ctx, o.badge, W - M, top + 2, { bg: c.accent, fg: '#fff', size: 26, alignRight: true });
+  if (o.badge) pill(ctx, o.badge, W - M, top + 2, { bg: c.accent, fg: c.onAccent || '#fff', size: 26, alignRight: true });
   const footerY = H - M - pad.bottom - 30;
   const regionTop = top + 64 + 48;
   const regionBottom = footerY - 30;
@@ -292,12 +292,12 @@ async function tips(ctx, kit, W, H, o, pad) {
     const textH = lines.length * size * 1.3;
     const boxH = Math.max(textH, r * 2);
     ctx.fillStyle = c.accent; ctx.beginPath(); ctx.arc(M + r, rowTop + boxH / 2, r, 0, Math.PI * 2); ctx.fill();
-    ctx.font = font('InterX', Math.round(r * 1.05)); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = font('InterX', Math.round(r * 1.05)); ctx.fillStyle = c.onAccent || '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(String(i + 1), M + r, rowTop + boxH / 2 + 1);
     drawLines(ctx, { lines, size }, M + r * 2 + 32, rowTop + (boxH - textH) / 2, { face: 'InterS', color: '#fff', lh: 1.3 });
     y = rowTop + boxH + 26;
   });
-  if (o.cta) pill(ctx, o.cta, M, y + 20, { bg: c.accent, fg: '#fff', size: tall ? 34 : 30 });
+  if (o.cta) pill(ctx, o.cta, M, y + 20, { bg: c.accent, fg: c.onAccent || '#fff', size: tall ? 34 : 30 });
   ctx.fillStyle = hexA('#FFFFFF', 0.25); ctx.fillRect(M, footerY - 8, width, 2);
   ctx.font = font('InterM', 26); ctx.fillStyle = hexA('#FFFFFF', 0.85); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
   ctx.fillText(o.footer, M, footerY + 6);
