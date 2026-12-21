@@ -11,7 +11,7 @@ import { ICE_ANSWER_DRAFTS, getIceAnswers, saveIceAnswers } from './bot/settings
 import { BIZPRO_ALL, MAX_ATTACHMENTS, MAX_FILE_BYTES, cleanRefs, checkUpload, bizproUrl } from './bot/attachments.js';
 import { esc, fmtTime, ago, icon, layout, bare, flash, empty, kpi, avatar, barChart, legend } from './admin/ui.js';
 import { hashPassword, verifyPassword, passwordProblem, createLoginLimiter } from './admin/auth.js';
-import { AGENTS, AGENT_STATUSES, LOG_DAYS } from './agency/office.js';
+import { AGENTS, AGENT_STATUSES, LOG_DAYS, ACTIVE_PHASE } from './agency/office.js';
 import { DRAFT_STATUSES } from './agency/drafts.js';
 
 export { barChart } from './admin/ui.js';
@@ -734,7 +734,7 @@ export function createAdminRouter(deps) {
       let s = v && AGENT_STATUSES[v.status] ? v.status : 'idle';
       if (a.key === 'support' && !v) s = 'working';
       count[s]++;
-      const later = a.phase > 1 && !v;
+      const later = a.phase > ACTIVE_PHASE && !v;
       const task = v?.task || (a.key === 'support' && !v ? 'Messenger чат, комментод хариулж байна' : later ? `${PHASE[a.phase]}-д нэмэгдэнэ` : 'Даалгавар хүлээж байна');
       const prog = Number.isFinite(v?.progress) ? Math.max(0, Math.min(100, v.progress)) : null;
       const d = done[a.key];
@@ -786,13 +786,14 @@ export function createAdminRouter(deps) {
     const [rows, pages] = await Promise.all([agency.drafts.list({ status: tab, limit: 50 }), listPages().catch(() => [])]);
     const pageName = new Map(pages.map((p) => [p.id, p.name]));
     const tabs = `<div class="chips">${Object.entries(DRAFT_STATUSES).map(([k, l]) => `<a class="chip${k === tab ? ' on' : ''}" href="/admin/approvals?status=${k}">${esc(l)}</a>`).join('')}</div>`;
-    const imgs = (d) => (d.image_urls || []).map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Постер" loading="lazy"></a>`).join('') || '<div class="muted">Зураггүй пост</div>';
+    const imgs = (d) => (d.video_url ? `<video src="${esc(d.video_url)}" controls preload="metadata" playsinline></video>`
+      : (d.image_urls || []).map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Постер" loading="lazy"></a>`).join('') || '<div class="muted">Зураггүй пост</div>');
     // An approved post that Meta holds for a later time reads "Товлогдсон", not "Нийтэлсэн".
     const draftLabel = (d) => (d.status === 'published' && d.result?.scheduled && d.schedule_at && new Date(d.schedule_at) > new Date()
       ? `Товлогдсон · ${t(d.schedule_at)}` : d.status === 'published' ? 'Нийтэлсэн' : DRAFT_STATUSES[d.status] || d.status);
     const criticLine = (c) => (c ? `Шүүмжлэгч: ${esc(c.score)}/10${c.notes ? ` · ${esc(c.notes)}` : ''}` : '');
     const card = (d) => `<div class="card"><div class="draft"><div class="thumbs">${imgs(d)}</div><div class="stack">
-      <div class="row"><b>#${esc(d.id)} · ${esc(pageName.get(d.page_id) || d.brand || d.page_id)}</b><span class="pill">${esc(draftLabel(d))}</span><span class="muted" style="margin-left:auto">${esc(rel(d.created_at))}</span></div>
+      <div class="row"><b>#${esc(d.id)} · ${esc(pageName.get(d.page_id) || d.brand || d.page_id)}${d.video_url ? ' · Reel' : ''}</b><span class="pill">${esc(draftLabel(d))}</span><span class="muted" style="margin-left:auto">${esc(rel(d.created_at))}</span></div>
       ${d.idea ? `<div class="muted">Санаа: ${esc(d.idea)}</div>` : ''}${d.critic ? `<div class="muted">${criticLine(d.critic)}</div>` : ''}
       ${d.status === 'pending' ? `<form method="post" action="/admin/approvals/${esc(d.id)}" class="stack">
         <label class="field"><span>Caption</span><textarea name="caption" maxlength="5000">${esc(d.caption)}</textarea></label>

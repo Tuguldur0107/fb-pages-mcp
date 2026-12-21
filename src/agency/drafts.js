@@ -13,14 +13,14 @@ export const MIN_CRITIC_SCORE = 7;
 const MAX_IMAGES = 10;
 
 export function createDraftStore(pool) {
-  const cols = `id::int AS id, page_id, brand, caption, image_urls, schedule_at, idea, critic, created_by, status,
+  const cols = `id::int AS id, page_id, brand, caption, image_urls, video_url, schedule_at, idea, critic, created_by, status,
     decided_by, decided_at, note, result, error, created_at, updated_at`;
   return {
     async create(d) {
       const { rows } = await pool.query(
-        `INSERT INTO content_drafts (page_id, brand, caption, image_urls, schedule_at, idea, critic, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${cols}`,
-        [d.pageId, d.brand, d.caption, JSON.stringify(d.imageUrls || []), d.scheduleAt || null, d.idea || null, d.critic ? JSON.stringify(d.critic) : null, d.createdBy || null],
+        `INSERT INTO content_drafts (page_id, brand, caption, image_urls, video_url, schedule_at, idea, critic, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${cols}`,
+        [d.pageId, d.brand, d.caption, JSON.stringify(d.imageUrls || []), d.videoUrl || null, d.scheduleAt || null, d.idea || null, d.critic ? JSON.stringify(d.critic) : null, d.createdBy || null],
       );
       return rows[0];
     },
@@ -71,6 +71,10 @@ export function draftProblems(d) {
   const imgs = d.imageUrls || [];
   if (imgs.length > MAX_IMAGES) p.push(`at most ${MAX_IMAGES} images`);
   if (imgs.some((u) => !/^https:\/\//.test(String(u)))) p.push('image URLs must be https');
+  if (d.videoUrl) {
+    if (!/^https:\/\//.test(String(d.videoUrl))) p.push('video URL must be https');
+    if (imgs.length) p.push('a reel has one video and no images: send video_url or image_urls, not both');
+  }
   const c = d.critic;
   if (!c) p.push('critic review is required: run the Шүүмжлэгч step first');
   else {
@@ -78,13 +82,15 @@ export function draftProblems(d) {
     if (c.people_mongolian !== true) p.push('critic must confirm that every person shown is Mongolian (or that no person is shown)');
     if (c.facts_checked !== true) p.push('critic must confirm that prices, numbers and claims were checked against the knowledge base');
     if (c.brand_ok !== true) p.push('critic must confirm that the brand colours, logo and voice are right');
+    if (d.videoUrl && c.voice_ok !== true) p.push('critic must confirm for a reel that the Mongolian voiceover is clear and correct, the subtitles match it and nothing in the frames is distorted (voice_ok)');
   }
   return p;
 }
 
 /**
  * The approve/reject flow, shared by the dashboard and tests.
- * deps: { drafts, publish(pageId, { message, imageUrls, scheduledAt }), checkWindow(date), notify? }
+ * deps: { drafts, publish(pageId, { message, imageUrls, videoUrl, scheduledAt }), checkWindow(date), notify? }
+ * A draft with videoUrl is a reel; the publish function decides how to post it.
  */
 export function createApprovals({ drafts, publish, checkWindow, notify = null, adminUrl = '' }) {
   return {
@@ -95,7 +101,7 @@ export function createApprovals({ drafts, publish, checkWindow, notify = null, a
       const d = await drafts.create({ ...input, brand: input.brand || kit?.key || null });
       if (notify) {
         const when = input.scheduleAt ? ` · ${input.scheduleAtLabel || ''}`.trimEnd() : '';
-        await notify.send(`📝 Зөвшөөрөл хүлээж буй пост #${d.id} (${kit?.name || input.pageName || input.pageId})${when}\n${String(input.caption).slice(0, 180)}\n${adminUrl ? `${adminUrl}/admin/approvals` : ''}`).catch(() => {});
+        await notify.send(`${input.videoUrl ? '🎬 Зөвшөөрөл хүлээж буй reel' : '📝 Зөвшөөрөл хүлээж буй пост'} #${d.id} (${kit?.name || input.pageName || input.pageId})${when}\n${String(input.caption).slice(0, 180)}\n${adminUrl ? `${adminUrl}/admin/approvals` : ''}`).catch(() => {});
       }
       return d;
     },
@@ -105,7 +111,7 @@ export function createApprovals({ drafts, publish, checkWindow, notify = null, a
       const d = await drafts.claim(id, { caption, scheduleAt, by });
       if (!d) throw new Error('Энэ пост аль хэдийн шийдэгдсэн байна.');
       try {
-        const result = await publish(d.page_id, { message: caption, imageUrls: d.image_urls || [], scheduledAt: scheduleAt });
+        const result = await publish(d.page_id, { message: caption, imageUrls: d.image_urls || [], videoUrl: d.video_url || null, scheduledAt: scheduleAt });
         await drafts.finish(id, { status: 'published', result });
         return { ...d, status: 'published', result };
       } catch (e) {

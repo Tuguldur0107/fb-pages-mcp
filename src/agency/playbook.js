@@ -51,11 +51,24 @@ export const ROLES = [
     ],
   },
   {
+    key: 'video',
+    name: 'Бичлэг эвлүүлэгч',
+    job: '15-30 секундын 9:16 reel хийнэ: AI бичлэг, монгол дуу хоолой, хадмал, лого, төгсгөлийн карт.',
+    steps: [
+      'Копирайтер reel-ийн зохиолыг бичнэ: 1-р секундэд дэгээ, 3-4 богино өгүүлбэр, төгсгөлд CTA. Нийт 35-60 үг (15-25 секунд). Өгүүлбэр бүр хадмалын нэг мөр болно (хадмал бүр 3 мөрөөс ихгүй).',
+      'Дизайнер 1-3 зураг авалтын prompt бичнэ: бодит бичлэг шиг, дүр бүр монгол хүн ("Mongolian" гэж заавал бичнэ), Монголын орчин, бичиг, лого байхгүй, 9:16. Шаардлагатай бол батлагдсан постерын зургийг start_image болгож хөдөлгөнө.',
+      'Higgsfield generate_video: анхдагч загвар magi_2, aspect_ratio 9:16, 5 секунд (нэг клип ойролцоогоор 12.5 кредит), generate_audio false. Үүсгэхийн өмнө estimate_video_cost-оор тооцно. Нэг reel-д 3-аас ихгүй клип.',
+      'ElevenLabs creative_generate_speech: model eleven_v3, generations_count 1, монгол дуу хоолой (эмэгтэй: Ariunaa 18uJLPsGganM22ae3bs8, эрэгтэй: Sokoo ZY2eShwTXxMs91i4OIqr). Зохиолыг яг тэр чигээр нь уншуулна.',
+      'compose_video(video_url, voice_url, end_with_voice true, subtitles: өгүүлбэр бүрийн текст ба цаг, overlays: брэндийн лого дээд буланд, render_poster 9:16-ийн постерыг сүүлийн 2 секундэд төгсгөлийн карт болгон) хийнэ.',
+      'video_frames-оор бичлэгээ шалгаад шүүмжлэгчид өгнө. Засвар хэрэгтэй бол эхлээд compose_video-г дахин хийнэ (кредитгүй); зөвхөн бичлэг өөрөө буруу үед дахин үүсгэнэ.',
+    ],
+  },
+  {
     key: 'critic',
     name: 'Шүүмжлэгч',
     job: 'Постерыг нүдээр харж шалгаад оноо өгнө. Тэнцээгүйг нь засуулахаар буцаана.',
     steps: [
-      'Постерын зургийг заавал нээж харна. Зөвхөн текстээс дүгнэхгүй.',
+      'Постерын зургийг заавал нээж харна. Reel бол video_frames-оор 6 кадр харна. Зөвхөн текстээс дүгнэхгүй.',
       'Доорх шалгах жагсаалтын мөр бүрийг шалгана.',
       `1-10 оноо өгнө. ${MIN_CRITIC_SCORE}-оос доош бол засварын жагсаалттай буцаана (хамгийн ихдээ 2 удаа). Хоёр засварын дараа ч тэнцэхгүй бол илгээхгүй, Lil-д учрыг нь хэлнэ.`,
       'Тэнцсэн бол submit_for_approval-ийг critic талбартай дуудаж, Lil-ийн зөвшөөрлийн дараалалд оруулна.',
@@ -75,6 +88,12 @@ export const CRITIC_CHECKLIST = [
   ['fresh', 'Сүүлийн 14 хоногийн пост, постертой хэт адилхан биш.'],
 ];
 
+export const REEL_CHECKLIST = [
+  ['voice_ok', 'Монгол дуу хоолой тод, зохиолтой таарч байна; хадмал дуутай давхацна; кадруудад гажсан нүүр, гар, хуурамч бичиг байхгүй.'],
+  ['hook', 'Эхний 2 секундэд анхаарал татна. Дуугүй үзсэн ч хадмалаар ойлгогдоно.'],
+  ['length', '15-30 секунд, 9:16, лого ба төгсгөлийн карт харагдана.'],
+];
+
 /** Markdown playbook for one brand, or for all brands when brand is empty. */
 export function playbook(brand) {
   const kits = brand ? [brandKit(brand)] : Object.values(BRAND_KITS);
@@ -87,16 +106,19 @@ export function playbook(brand) {
 - Зорилтот хүмүүс: ${k.audience}`).join('\n\n');
   const roles = ROLES.map((r, i) => `### ${i + 1}. ${r.name}\n${r.job}\n${r.steps.map((s) => `- ${s}`).join('\n')}`).join('\n\n');
   const checks = CRITIC_CHECKLIST.map(([k, t]) => `- \`${k}\`: ${t}`).join('\n');
-  return `# Контент студи: постерын баг
+  const reelChecks = REEL_CHECKLIST.map(([k, t]) => `- \`${k}\`: ${t}`).join('\n');
+  return `# Контент студи: постер ба reel-ийн баг
 
 ## Урсгал
-Санаачлагч → Копирайтер → Дизайнер → Постер эвлүүлэгч → Шүүмжлэгч → submit_for_approval → Lil /admin/approvals дээр батална → Meta хуваарьт нийтэлнэ.
+- Постер: Санаачлагч → Копирайтер → Дизайнер → Постер эвлүүлэгч → Шүүмжлэгч → submit_for_approval(image_urls) → Lil /admin/approvals дээр батална → Meta хуваарьт нийтэлнэ.
+- Reel: Санаачлагч → Копирайтер (зохиол, хадмал) → Дизайнер (зураг авалт) → Бичлэг эвлүүлэгч (Higgsfield бичлэг, ElevenLabs дуу, compose_video) → Шүүмжлэгч (video_frames) → submit_for_approval(video_url) → Lil батална → Meta Reel болгон товлоно.
+- Алхам бүрд agent_status-оор ширээгээ шинэчилнэ.
 
 ## Хатуу дүрэм
 - Агент хэзээ ч шууд нийтлэхгүй. publish_post, publish_reel, publish_story-г энэ урсгалд бүү ашигла. Зөвхөн submit_for_approval.
-- Зурагт гарах хүн бүр монгол хүн байна.
+- Зураг, бичлэгт гарах хүн бүр монгол хүн байна.
 - Үнэ, тоо, харилцагчийн нэрийг зохиохгүй.
-- Higgsfield кредит зарцуулахын өмнө үнийг тооцно. Төсвөөс хэтрэх бол Lil-ээс асууна.
+- Higgsfield, ElevenLabs кредит зарцуулахын өмнө үнийг тооцно. Төсвөөс хэтрэх бол Lil-ээс асууна.
 
 ## Брэнд
 ${kitText}
@@ -107,7 +129,10 @@ ${roles}
 ## Шүүмжлэгчийн шалгах жагсаалт
 ${checks}
 
-submit_for_approval-ийн critic талбар: { score (1-10, ${MIN_CRITIC_SCORE}+), people_mongolian, brand_ok, facts_checked (бүгд true), notes }.
+### Reel-д нэмэлтээр
+${reelChecks}
+
+submit_for_approval-ийн critic талбар: { score (1-10, ${MIN_CRITIC_SCORE}+), people_mongolian, brand_ok, facts_checked (бүгд true), reel бол voice_ok true, notes }.
 
 ## Загварууд
 ${TEMPLATES.join(', ')}. Хэмжээ: ${Object.keys(SIZES).join(', ')}.

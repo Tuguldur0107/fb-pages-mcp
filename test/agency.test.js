@@ -63,7 +63,7 @@ function memDrafts() {
   const rows = [];
   return {
     rows,
-    async create(d) { const r = { id: rows.length + 1, page_id: d.pageId, brand: d.brand, caption: d.caption, image_urls: d.imageUrls, schedule_at: d.scheduleAt || null, idea: d.idea || null, critic: d.critic, status: 'pending', created_at: new Date() }; rows.push(r); return r; },
+    async create(d) { const r = { id: rows.length + 1, page_id: d.pageId, brand: d.brand, caption: d.caption, image_urls: d.imageUrls, video_url: d.videoUrl || null, schedule_at: d.scheduleAt || null, idea: d.idea || null, critic: d.critic, status: 'pending', created_at: new Date() }; rows.push(r); return r; },
     async get(id) { return rows.find((r) => r.id === id) || null; },
     async list({ status }) { return rows.filter((r) => !status || r.status === status); },
     async countPending() { return rows.filter((r) => r.status === 'pending').length; },
@@ -97,7 +97,7 @@ test('approvals: only a reviewed draft enters the queue; approve publishes once;
   assert.equal(drafts.rows[0].status, 'pending', 'a bad time leaves it pending');
   const when = new Date(Date.now() + 3600_000);
   await ap.approve(1, { caption: 'Засварласан', scheduleAt: when, by: 'Эзэмшигч' });
-  assert.deepEqual(published, [['103941191433888', { message: 'Засварласан', imageUrls: ['https://x.example/a.png'], scheduledAt: when }]]);
+  assert.deepEqual(published, [['103941191433888', { message: 'Засварласан', imageUrls: ['https://x.example/a.png'], videoUrl: null, scheduledAt: when }]]);
   assert.equal(drafts.rows[0].status, 'published');
   await assert.rejects(ap.approve(1, { caption: 'x', scheduleAt: null, by: 'Эзэмшигч' }), /аль хэдийн/);
   assert.equal(published.length, 1, 'a second click does not publish twice');
@@ -283,4 +283,52 @@ test('agency_board: desks, done counts, scheduled drafts and data: thumbnails', 
   assert.equal(b.drafts[1].thumb, null, 'unreadable image gives no thumbnail');
   assert.equal(b.drafts[1].page, 'entry');
   assert.equal(b.log[0].name, 'Шүүмжлэгч');
+});
+
+test('reels: a reel draft needs the voice check and publishes its video', async () => {
+  const drafts = memDrafts();
+  const published = [];
+  const ap = createApprovals({ drafts, publish: async (pageId, p) => { published.push(p); return { type: 'reel', scheduled: !!p.scheduledAt }; }, checkWindow: () => {} });
+  const reel = { pageId: '103941191433888', caption: 'Reel', videoUrl: 'https://x.example/r.mp4' };
+  await assert.rejects(ap.submit({ ...reel, critic: goodCritic }), /voice_ok/);
+  await assert.rejects(ap.submit({ ...reel, imageUrls: ['https://x.example/a.png'], critic: { ...goodCritic, voice_ok: true } }), /not both/);
+  await assert.rejects(ap.submit({ ...reel, videoUrl: 'http://x.example/r.mp4', critic: { ...goodCritic, voice_ok: true } }), /https/);
+  const d = await ap.submit({ ...reel, critic: { ...goodCritic, voice_ok: true } });
+  assert.equal(d.video_url, 'https://x.example/r.mp4');
+  await ap.approve(d.id, { caption: 'Reel', scheduleAt: null, by: 'o' });
+  assert.equal(published[0].videoUrl, 'https://x.example/r.mp4');
+  assert.deepEqual(published[0].imageUrls, []);
+});
+
+test('reels: Mongolian subtitles render; bad timing is caught', async () => {
+  const { renderSubtitle, subtitleProblems, SUBTITLE_WIDTH } = await import('../src/agency/subtitles.js');
+  const { loadImage } = await import('@napi-rs/canvas');
+  const img = await loadImage(await renderSubtitle('Тооллогоо хэдэн өдрөөс хэдэн цаг болго'));
+  assert.ok(img.width <= SUBTITLE_WIDTH && img.height > 50);
+  await assert.rejects(renderSubtitle('үг '.repeat(80)), /too long/);
+  assert.deepEqual(subtitleProblems([{ text: 'a', start: 0, end: 2 }, { text: 'b', start: 2, end: 4 }]), []);
+  assert.equal(subtitleProblems([{ text: 'a', start: 0, end: 3 }, { text: 'b', start: 2, end: 4 }]).length, 1);
+  assert.equal(subtitleProblems([{ text: 'a', start: 2, end: 1 }]).length, 1);
+});
+
+test('reels: the critic gets evenly spaced frames of a video', async () => {
+  const { spawnSync } = await import('node:child_process');
+  if (spawnSync('ffmpeg', ['-version']).status !== 0) return;
+  const fs = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  process.env.DATABASE_URL ||= 'postgres://unused/x';
+  process.env.MCP_SECRET ||= 'test-secret';
+  process.env.TOKEN_ENC_KEY ||= '0'.repeat(64);
+  const { framesFromFile } = await import('../src/media.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'frames-'));
+  try {
+    const v = path.join(dir, 'v.mp4');
+    spawnSync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'testsrc=size=540x960:rate=30:duration=4', '-pix_fmt', 'yuv420p', v]);
+    const { duration, frames } = await framesFromFile(v, dir, { count: 4, width: 270 });
+    assert.ok(Math.abs(duration - 4) < 0.2);
+    assert.equal(frames.length, 4);
+    assert.ok(frames[0].at < frames[3].at);
+    assert.equal(frames[0].jpeg[0], 0xff, 'JPEG bytes');
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });

@@ -160,6 +160,7 @@ details.danger{padding:0 18px 12px;font-size:13px;color:var(--text-2)}details.da
 @media(prefers-reduced-motion:reduce){.desk *{animation:none!important}}
 .draft{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:18px}.draft img{width:100%;border-radius:10px;border:1px solid var(--border);display:block}
 .draft .thumbs{display:grid;gap:8px}.draft textarea{width:100%;min-height:180px}
+.draft .thumbs video{width:100%;max-height:560px;border-radius:10px;background:#000}
 @media(max-width:760px){.draft{grid-template-columns:minmax(0,1fr)}}
 .field{display:block}.field>span{display:block;font-size:13px;font-weight:600;margin-bottom:5px}.field small{display:block;color:var(--text-2);font-size:12px;margin-top:4px}
 .login{min-height:100vh;display:grid;place-items:center;padding:16px}.login .card{width:100%;max-width:380px;padding:28px}
