@@ -156,6 +156,7 @@ export async function migrate() {
       updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS content_drafts_status_idx ON content_drafts (status, created_at);
+    ALTER TABLE content_drafts ADD COLUMN IF NOT EXISTS video_url TEXT;   -- set for a reel draft
     -- Agency office board: each agent's latest status, and a log of status changes.
     CREATE TABLE IF NOT EXISTS agency_agents (
       agent       TEXT PRIMARY KEY,

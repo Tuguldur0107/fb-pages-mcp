@@ -6,7 +6,11 @@ import {
   publishPost, publishReel, publishStory, listPosts, listScheduledOnMeta, deletePost,
   pageInsights, postInsights, listComments, replyComment, videoStatus, checkScheduleWindow,
 } from './publish.js';
-import { composeVideo } from './media.js';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { composeVideo, ensureMediaDir } from './media.js';
+import { renderSubtitle, subtitleProblems } from './agency/subtitles.js';
 import { listJobs, cancelJob } from './scheduler.js';
 import { parseTime, fmtLocal } from './time.js';
 import { config } from './config.js';
@@ -138,16 +142,39 @@ export function buildMcpServer() {
         end: z.number().min(0).optional().describe('Seconds; default until the end'),
         margin: z.number().int().min(0).max(400).optional().describe('Distance from the edge in px (default 48)'),
       })).max(8).optional().describe('Real brand images drawn over the video (AI video cannot render logos faithfully)'),
+      subtitles: z.array(z.object({
+        text: z.string().min(1).max(160),
+        start: z.number().min(0),
+        end: z.number().min(0),
+      })).max(30).optional().describe('Burned-in subtitles (Mongolian works), one short phrase each, in time order. Most people watch reels muted, so the voiceover text should be on screen. At most 3 lines each; split longer text.'),
+      subtitle_bottom: z.number().int().min(0).max(900).optional().describe('Distance of subtitles from the bottom edge in px (default 320, above the Reels buttons)'),
     },
     annotations: { readOnlyHint: false, openWorldHint: true },
-  }, wrap(async (a) => composeVideo({
-    videoUrl: a.video_url, voiceUrl: a.voice_url, musicUrl: a.music_url,
-    originalVolume: a.original_volume ?? 0, musicVolume: a.music_volume ?? 0.15,
-    fit9x16: a.fit_9x16 ?? true, endWithVoice: a.end_with_voice ?? false,
-    overlays: (a.overlays || []).map((o) => ({
-      imageUrl: o.image_url, position: o.position, width: o.width, start: o.start, end: o.end, margin: o.margin,
-    })),
-  })));
+  }, wrap(async (a) => {
+    const subs = a.subtitles || [];
+    const problems = subtitleProblems(subs);
+    if (problems.length) throw new Error(problems.join('; '));
+    await ensureMediaDir();
+    const dir = subs.length ? await fs.mkdtemp(path.join(config.mediaDir, 'tmp-sub-')) : null;
+    try {
+      const subOverlays = [];
+      for (const [i, sub] of subs.entries()) {
+        const file = path.join(dir, `s${i}-${crypto.randomUUID()}.png`);
+        await fs.writeFile(file, await renderSubtitle(sub.text));
+        subOverlays.push({ imagePath: file, position: 'bottom-center', start: sub.start, end: sub.end, margin: a.subtitle_bottom ?? 320 });
+      }
+      return await composeVideo({
+        videoUrl: a.video_url, voiceUrl: a.voice_url, musicUrl: a.music_url,
+        originalVolume: a.original_volume ?? 0, musicVolume: a.music_volume ?? 0.15,
+        fit9x16: a.fit_9x16 ?? true, endWithVoice: a.end_with_voice ?? false,
+        overlays: [...(a.overlays || []).map((o) => ({
+          imageUrl: o.image_url, position: o.position, width: o.width, start: o.start, end: o.end, margin: o.margin,
+        })), ...subOverlays],
+      });
+    } finally {
+      if (dir) await fs.rm(dir, { recursive: true, force: true });
+    }
+  }));
 
   server.registerTool('list_posts', {
     title: 'List recent posts',

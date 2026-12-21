@@ -13,7 +13,7 @@ export const TEMPLATES = ['hero', 'offer', 'tips'];
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 
 let fontsReady = false;
-function registerFonts() {
+export function registerFonts() {
   if (fontsReady) return;
   const files = { InterR: 'Inter-Regular.otf', InterM: 'Inter-Medium.otf', InterS: 'Inter-SemiBold.otf', InterB: 'Inter-Bold.otf', InterX: 'InterDisplay-ExtraBold.otf' };
   for (const [alias, file] of Object.entries(files)) GlobalFonts.registerFromPath(path.join(FONT_DIR, file), alias);

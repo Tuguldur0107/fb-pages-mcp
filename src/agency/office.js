@@ -9,12 +9,14 @@ export const AGENTS = [
   ['designer', 'Дизайнер', 'Загвар, хэмжээ, зурагны санаа', 1],
   ['composer', 'Постер эвлүүлэгч', 'Зураг үүсгэж, постер болгож эвлүүлнэ', 1],
   ['critic', 'Шүүмжлэгч', 'Брэнд, баримт, монгол дүр, чанарыг шалгана', 1],
-  ['video', 'Бичлэг эвлүүлэгч', 'Reel-ийн видео, дуу хоолой, хөгжим', 2],
+  ['video', 'Бичлэг эвлүүлэгч', 'Reel-ийн видео, монгол дуу хоолой, хадмал', 2],
   ['support', 'Харилцагчийн туслах', 'Messenger чат, коммент', 0],
   ['sales', 'Борлуулалт', 'Лидийн оноо, дагах сануулга', 3],
   ['analyst', 'Анализч', 'Постын үр дүн, долоо хоногийн тайлан', 4],
   ['kb', 'Мэдлэгийн сангийн хянагч', 'Ботын хариулж чадаагүй асуултаас мэдлэг нэмнэ', 5],
 ].map(([key, name, role, phase]) => ({ key, name, role, phase }));
+// Phases up to this one are built; later agents show as "coming" until they report.
+export const ACTIVE_PHASE = 2;
 export const AGENT_KEYS = AGENTS.map((a) => a.key);
 export const AGENT_STATUSES = { working: 'Ажиллаж байна', done: 'Дууссан', waiting: 'Хүлээгдэж байна', idle: 'Сул' };
 

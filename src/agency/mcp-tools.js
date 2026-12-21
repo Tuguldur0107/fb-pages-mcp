@@ -13,6 +13,7 @@ import { DRAFT_STATUSES } from './drafts.js';
 import { AGENT_KEYS, AGENT_STATUSES } from './office.js';
 import { approvals, draftStore, officeStore, savePoster } from './index.js';
 import { buildBoard, mediaReader } from './board.js';
+import { videoFrames } from '../media.js';
 
 export function registerAgencyTools(server, { wrap, resolvePages }) {
   server.registerTool('agency_playbook', {
@@ -58,11 +59,12 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
 
   server.registerTool('submit_for_approval', {
     title: 'Submit a post for the owner\'s approval',
-    description: 'Puts a finished post (caption + poster URLs) in the approval queue at /admin/approvals and sends a Telegram alert. It is NOT published: the owner reviews, may edit the caption or time, and approves or rejects it. Requires the critic\'s review (score 7+, and people_mongolian, brand_ok, facts_checked all true).',
+    description: 'Puts a finished post (caption + poster URLs) or reel (caption + video_url) in the approval queue at /admin/approvals and sends a Telegram alert. It is NOT published: the owner reviews, may edit the caption or time, and approves or rejects it. Requires the critic\'s review (score 7+, and people_mongolian, brand_ok, facts_checked all true).',
     inputSchema: {
       page: z.string().describe('Page id or name (one page)'),
       caption: z.string().min(1).max(5000),
       image_urls: z.array(z.string().url()).max(10).optional().describe('Poster URLs from render_poster'),
+      video_url: z.string().url().optional().describe('For a reel: the finished 9:16 MP4 from compose_video (then no image_urls). Approving it publishes or schedules a Reel.'),
       schedule_at: z.string().optional().describe(`Suggested time, e.g. "2026-12-22 20:00" (${config.defaultTz} if no offset). The owner can change it.`),
       idea: z.string().max(1000).optional().describe('The strategist\'s idea: goal, hook, why now'),
       critic: z.object({
@@ -70,6 +72,7 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
         people_mongolian: z.boolean().describe('Every person shown is Mongolian, or no person is shown'),
         brand_ok: z.boolean(),
         facts_checked: z.boolean().describe('Prices, numbers and claims checked against the knowledge base'),
+        voice_ok: z.boolean().optional().describe('Reels only: the Mongolian voiceover is clear and correct, subtitles match it, and video_frames showed no distorted people, hands or fake text'),
         notes: z.string().max(1000).optional(),
       }),
     },
@@ -78,7 +81,7 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
     const [p] = await resolvePages([a.page]);
     const scheduleAt = parseTime(a.schedule_at);
     const d = await approvals.submit({
-      pageId: p.id, pageName: p.name, brand: brandKitForPage(p.id)?.key, caption: a.caption, imageUrls: a.image_urls || [],
+      pageId: p.id, pageName: p.name, brand: brandKitForPage(p.id)?.key, caption: a.caption, imageUrls: a.image_urls || [], videoUrl: a.video_url || null,
       scheduleAt, scheduleAtLabel: scheduleAt ? fmtLocal(scheduleAt) : '', idea: a.idea, critic: a.critic, createdBy: 'Контент студи',
     });
     return { draft_id: d.id, status: d.status, page: p.name, review_at: `${config.baseUrl}/admin/approvals`, note: 'Waiting for the owner\'s approval. Not published.' };
@@ -95,8 +98,29 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
     return buildBoard({
       office: officeStore, drafts: draftStore, draftLimit: drafts, pageName: (id) => names.get(id),
       readImage: mediaReader({ baseUrl: config.baseUrl, mediaDir: config.mediaDir, fetchImage }),
+      frameOf: async (url) => (await videoFrames(url, { count: 1, width: 360 })).frames[0].jpeg,
     });
   }));
+
+  server.registerTool('video_frames', {
+    title: 'Look at a video',
+    description: 'Returns evenly spaced still frames of a video (e.g. the compose_video result) as images, so the critic can check every person is Mongolian, hands and faces are not distorted, there is no fake text, and subtitles and the logo are readable. Changes nothing.',
+    inputSchema: {
+      video_url: z.string().url(),
+      count: z.number().int().min(1).max(8).optional().describe('How many frames (default 6)'),
+    },
+    annotations: { readOnlyHint: true },
+  }, async ({ video_url: url, count = 6 }) => {
+    try {
+      const { duration, frames } = await videoFrames(url, { count, width: 540 });
+      return { content: [
+        { type: 'text', text: JSON.stringify({ duration_s: Number(duration.toFixed(2)), frames: frames.map((f) => Number(f.at.toFixed(2))) }) },
+        ...frames.map((f) => ({ type: 'image', data: f.jpeg.toString('base64'), mimeType: 'image/jpeg' })),
+      ] };
+    } catch (e) {
+      return { isError: true, content: [{ type: 'text', text: `Error: ${e.message}` }] };
+    }
+  });
 
   server.registerTool('list_drafts', {
     title: 'List content drafts',

@@ -4,7 +4,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
-import { AGENTS, AGENT_STATUSES } from './office.js';
+import { AGENTS, AGENT_STATUSES, ACTIVE_PHASE } from './office.js';
 import { DRAFT_STATUSES } from './drafts.js';
 
 const THUMB_W = 240;
@@ -32,7 +32,17 @@ export function mediaReader({ baseUrl, mediaDir, fetchImage }) {
   return (url) => (url.startsWith(prefix) ? fs.readFile(path.join(mediaDir, path.basename(url.slice(prefix.length)))) : fetchImage(url));
 }
 
-export async function buildBoard({ office, drafts, pageName = () => null, readImage, draftLimit = 8, logLimit = 20 }) {
+/** First frame of a reel as a small JPEG data: URI. frameOf(url) -> JPEG Buffer. Cached; null on failure. */
+export async function videoThumbnail(url, frameOf) {
+  const key = `video:${url}`;
+  if (cache.has(key)) return cache.get(key);
+  let uri = null;
+  try { uri = await thumbnail(key, async () => frameOf(url)); } catch { uri = null; }
+  cache.set(key, uri);
+  return uri;
+}
+
+export async function buildBoard({ office, drafts, pageName = () => null, readImage, frameOf = null, draftLimit = 8, logLimit = 20 }) {
   const [rows, log, done, list, pending] = await Promise.all([
     office.list(), office.log(logLimit), office.doneCounts ? office.doneCounts() : {}, drafts.list({ limit: draftLimit }), drafts.countPending(),
   ]);
@@ -44,7 +54,7 @@ export async function buildBoard({ office, drafts, pageName = () => null, readIm
     if (a.key === 'support' && !v) status = 'working';
     const d = done[a.key] || {};
     return {
-      key: a.key, name: a.name, role: a.role, phase: a.phase, active: a.phase <= 1 || Boolean(v),
+      key: a.key, name: a.name, role: a.role, phase: a.phase, active: a.phase <= ACTIVE_PHASE || Boolean(v),
       status, status_label: AGENT_STATUSES[status], task: v?.task || (a.key === 'support' && !v ? 'Messenger чат, комментод хариулж байна' : null),
       note: v?.note || null, progress: Number.isFinite(v?.progress) ? v.progress : null, draft_id: v?.draft_id || null,
       updated_at: v?.updated_at || null, done_7d: d.week || 0, done_30d: d.month || 0,
@@ -58,7 +68,8 @@ export async function buildBoard({ office, drafts, pageName = () => null, readIm
       id: x.id, page: pageName(x.page_id) || x.brand || x.page_id, brand: x.brand, status: scheduled ? 'scheduled' : x.status,
       status_label: scheduled ? 'Товлогдсон' : x.status === 'published' ? 'Нийтэлсэн' : DRAFT_STATUSES[x.status] || x.status,
       schedule_at: x.schedule_at, critic_score: x.critic?.score ?? null, caption: String(x.caption || '').slice(0, 280),
-      images: (x.image_urls || []).length, thumb: first && readImage ? await thumbnail(first, readImage) : null,
+      kind: x.video_url ? 'reel' : 'post', images: (x.image_urls || []).length,
+      thumb: x.video_url ? (frameOf ? await videoThumbnail(x.video_url, frameOf) : null) : first && readImage ? await thumbnail(first, readImage) : null,
       decided_by: x.decided_by || null, note: x.note || null, created_at: x.created_at,
     };
   }));

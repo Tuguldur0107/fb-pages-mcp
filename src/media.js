@@ -17,6 +17,9 @@ export async function ensureMediaDir() {
 }
 
 async function download(url, dest) {
+  // Our own /media/ files are read from disk, not fetched back over the internet.
+  const own = `${config.baseUrl}/media/`;
+  if (url.startsWith(own)) { await fs.copyFile(path.join(config.mediaDir, path.basename(url.slice(own.length))), dest); return; }
   if (!/^https:\/\//.test(url)) throw new Error(`Only https URLs are accepted: ${url}`);
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Download failed (${res.status}) for ${url}`);
@@ -132,8 +135,8 @@ export async function composeVideo({
     // Image overlays (logos, end cards): real brand assets on top of the AI footage.
     let vLabel = 'v0';
     for (const [i, o] of overlays.entries()) {
-      const img = path.join(tmp, `ov${i}`);
-      await download(o.imageUrl, img);
+      let img = o.imagePath;
+      if (!img) { img = path.join(tmp, `ov${i}`); await download(o.imageUrl, img); }
       inputs.push('-loop', '1', '-i', img);
       const [x, y] = POSITIONS[o.position || 'top-left'] || POSITIONS['top-left'];
       const m = String(o.margin ?? 48);
@@ -175,6 +178,37 @@ export async function composeVideo({
     await run('ffmpeg', args);
     const stat = await fs.stat(out);
     return { url: publicUrl(out), bytes: stat.size };
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+/** Evenly spaced JPEG frames of a local video file; scratch files go in dir. */
+export async function framesFromFile(v, dir, { count = 4, width = 540 } = {}) {
+  const { duration } = await probe(v);
+  if (!duration) throw new Error('Could not read the video length.');
+  const n = Math.max(1, Math.min(8, count));
+  const frames = [];
+  for (let i = 0; i < n; i += 1) {
+    const at = n === 1 ? Math.min(1, duration / 2) : (duration * (i + 0.5)) / n;
+    const f = path.join(dir, `f${i}.jpg`);
+    await run('ffmpeg', ['-y', '-ss', at.toFixed(2), '-i', v, '-frames:v', '1', '-vf', `scale=${Math.round(width)}:-2`, '-q:v', '4', f]);
+    frames.push({ at, jpeg: await fs.readFile(f) });
+  }
+  return { duration, frames };
+}
+
+/**
+ * Still frames from a video, evenly spaced (for the critic to look at, and for thumbnails).
+ * Returns JPEG buffers about `width` px wide, plus the video's duration in seconds.
+ */
+export async function videoFrames(videoUrl, { count = 4, width = 540 } = {}) {
+  await ensureMediaDir();
+  const tmp = await fs.mkdtemp(path.join(config.mediaDir, 'tmp-'));
+  try {
+    const v = path.join(tmp, 'v');
+    await download(videoUrl, v);
+    return await framesFromFile(v, tmp, { count, width });
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
