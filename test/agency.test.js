@@ -120,7 +120,8 @@ async function startAdmin() {
   const office = {
     rows: [{ agent: 'critic', status: 'working', task: 'Постер #1-г шалгаж байна <b>', note: null, progress: 60, draft_id: 1, updated_at: new Date() }],
     async list() { return this.rows; },
-    async log() { return [{ agent: 'critic', status: 'working', task: 'Постер #1-г шалгаж байна', created_at: new Date() }]; },
+    async log(limit, agent) { const rows = [{ agent: 'critic', status: 'done', task: 'Пост #0 тэнцсэн', created_at: new Date() }, { agent: 'copywriter', status: 'done', task: 'Caption <i>', created_at: new Date() }]; return agent ? rows.filter((r) => r.agent === agent) : rows; },
+    async doneCounts() { return { critic: 3 }; },
   };
   const approvals = {
     async approve(id, v) { approveCalls.push(['approve', id, v]); return drafts.claim(id, v); },
@@ -159,6 +160,12 @@ test('admin: office board and approval queue (owner approves, staff cannot)', as
     for (const a of AGENTS) assert.ok(office.includes(a.name), a.name);
     assert.ok(office.includes('Постер #1-г шалгаж байна &lt;b&gt;'), 'task text is escaped');
     assert.ok(office.includes('width:60%'));
+
+    assert.ok(office.includes('7 хоногт 3 ажил') && office.includes('href="/admin/office/critic"'));
+    const one = await (await t.get('/admin/office/critic', owner)).text();
+    assert.ok(one.includes('Юу хийсэн бэ') && one.includes('Пост #0 тэнцсэн'));
+    assert.ok(!one.includes('Caption'), 'only this agent\'s history');
+    assert.equal((await t.get('/admin/office/nobody', owner)).status, 404);
 
     const q = await (await t.get('/admin/approvals', owner)).text();
     assert.ok(q.includes('Caption &lt;script&gt;') && !q.includes('Caption <script>'));
@@ -208,10 +215,13 @@ test('postgres: drafts and office tables', { skip: !process.env.TEST_DATABASE_UR
     const office = createOfficeStore(pool);
     await office.setStatus('critic', { status: 'working', task: 'Шалгаж байна', progress: 40 });
     await office.setStatus('critic', { status: 'done', task: 'Тэнцсэн', progress: 100, draftId: d.id });
-    const rows = await office.list();
+    const rows = (await office.list()).filter((r) => r.agent === 'critic');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].status, 'done');
     assert.equal(rows[0].draft_id, d.id);
-    assert.equal((await office.log(10)).length, 2);
+    await office.setStatus('copywriter', { status: 'done', task: 'Caption' });
+    assert.equal((await office.log(10)).length, 3);
+    assert.equal((await office.log(10, 'critic')).length, 2);
+    assert.deepEqual(await office.doneCounts(new Date(Date.now() - 3600_000)), { critic: 1, copywriter: 1 });
   } finally { await pool.end(); }
 });

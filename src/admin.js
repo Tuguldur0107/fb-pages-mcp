@@ -719,7 +719,8 @@ export function createAdminRouter(deps) {
 
   r.get('/admin/office', wrap(async (req, res) => {
     if (!agency) return page(res, 'Агентлаг', `<div class="card">${empty(icon.office, 'Агентлаг тохируулаагүй байна')}</div>`, { active: 'office' });
-    const [rows, logRows, pending] = await Promise.all([agency.office.list(), agency.office.log(30), agency.drafts.countPending()]);
+    const [rows, logRows, pending, done7] = await Promise.all([agency.office.list(), agency.office.log(30), agency.drafts.countPending(),
+      agency.office.doneCounts ? agency.office.doneCounts(new Date(Date.now() - 7 * DAY)) : {}]);
     const by = new Map(rows.map((x) => [x.agent, x]));
     const count = { working: 0, done: 0, waiting: 0, idle: 0 };
     const desks = AGENTS.map((a) => {
@@ -731,19 +732,43 @@ export function createAdminRouter(deps) {
       const task = v?.task || (a.key === 'support' && !v ? 'Messenger чат, комментод хариулж байна' : later ? `${PHASE[a.phase]}-д нэмэгдэнэ` : 'Даалгавар хүлээж байна');
       const prog = Number.isFinite(v?.progress) ? Math.max(0, Math.min(100, v.progress)) : null;
       return `<article class="desk${later ? ' later' : ''}" data-s="${s}">
-        <div class="who"><div class="bot">${BOT_SVG}</div><div><b>${esc(a.name)}</b><span>${esc(a.role)}</span></div></div>
+        <div class="who"><div class="bot">${BOT_SVG}</div><div><b><a href="/admin/office/${a.key}" style="color:inherit">${esc(a.name)}</a></b><span>${esc(a.role)}</span></div></div>
         <div class="row"><span class="st">${esc(AGENT_STATUSES[s])}</span>${s === 'working' ? '<span class="typing"><i></i><i></i><i></i></span>' : ''}<span class="muted" style="margin-left:auto">${esc(PHASE[a.phase])}</span></div>
         <div class="task">${esc(task)}</div>${v?.note ? `<div class="muted">${esc(v.note)}</div>` : ''}
         ${prog !== null ? `<div class="bar"><i style="width:${prog}%"></i></div>` : ''}
-        <div class="muted">${v ? `${esc(rel(v.updated_at))}${v.draft_id ? ` · <a href="/admin/approvals">пост #${esc(v.draft_id)}</a>` : ''}` : '&nbsp;'}</div></article>`;
+        <div class="row muted"><span>${v ? `${esc(rel(v.updated_at))}${v.draft_id ? ` · <a href="/admin/approvals">пост #${esc(v.draft_id)}</a>` : ''}` : '&nbsp;'}</span>
+          <a href="/admin/office/${a.key}" style="margin-left:auto">${done7[a.key] ? `7 хоногт ${esc(done7[a.key])} ажил · ` : ''}Түүх</a></div></article>`;
     }).join('');
     const name = new Map(AGENTS.map((a) => [a.key, a.name]));
     const kpis = `<div class="kpis k4">${kpi('Ажиллаж байна', count.working)}${kpi('Хүлээгдэж байна', count.waiting)}${kpi('Дууссан', count.done)}${kpi('Таны зөвшөөрөл хүлээж буй пост', pending, { href: '/admin/approvals' })}</div>`;
-    const timeline = logRows.length ? `<div class="tbl"><table>${logRows.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td><b>${esc(name.get(x.agent) || x.agent)}</b></td><td>${esc(AGENT_STATUSES[x.status] || x.status)}${x.task ? `. ${esc(x.task)}` : ''}</td></tr>`).join('')}</table></div>` : empty(icon.check, 'Одоогоор өөрчлөлт алга');
+    const timeline = logRows.length ? `<div class="tbl"><table>${logRows.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td><b><a href="/admin/office/${esc(x.agent)}" style="color:inherit">${esc(name.get(x.agent) || x.agent)}</a></b></td><td>${esc(AGENT_STATUSES[x.status] || x.status)}${x.task ? `. ${esc(x.task)}` : ''}</td></tr>`).join('')}</table></div>` : empty(icon.check, 'Одоогоор өөрчлөлт алга');
     await page(res, 'Агентлагийн оффис', `<div class="stack">${kpis}<div class="office">${desks}</div>
       <div class="card"><h3 style="margin:0 0 10px">Сүүлийн өөрчлөлтүүд</h3>${timeline}</div>
       <p class="muted">Агентууд ажлын алхам бүрд төлвөө шинэчилнэ. Хуудас 30 секунд тутам шинэчлэгдэнэ.</p></div>
       <script>setTimeout(()=>location.reload(),30000)</script>`, { active: 'office', sub: 'Агент бүрийн одоогийн ажил' });
+  }));
+
+  // One agent: what it is doing now and everything it did in the last 90 days.
+  r.get('/admin/office/:agent', wrap(async (req, res) => {
+    const a = AGENTS.find((x) => x.key === req.params.agent);
+    if (!agency || !a) return res.status(404).send(layout('Олдсонгүй', `<div class="card">${empty(icon.office, 'Ийм агент алга')}</div>`, { user: req.user }));
+    const [rows, hist, d7, d30] = await Promise.all([agency.office.list(), agency.office.log(200, a.key),
+      agency.office.doneCounts(new Date(Date.now() - 7 * DAY)), agency.office.doneCounts(new Date(Date.now() - 30 * DAY))]);
+    const v = rows.find((x) => x.agent === a.key);
+    const s = v && AGENT_STATUSES[v.status] ? v.status : 'idle';
+    const prog = Number.isFinite(v?.progress) ? Math.max(0, Math.min(100, v.progress)) : null;
+    const now = `<article class="desk" data-s="${s}" style="max-width:none">
+      <div class="who"><div class="bot">${BOT_SVG}</div><div><b>${esc(a.name)}</b><span>${esc(a.role)} · ${esc(PHASE[a.phase])}</span></div></div>
+      <div class="row"><span class="st">${esc(AGENT_STATUSES[s])}</span>${s === 'working' ? '<span class="typing"><i></i><i></i><i></i></span>' : ''}${v ? `<span class="muted" style="margin-left:auto">${esc(rel(v.updated_at))}</span>` : ''}</div>
+      <div class="task">${esc(v?.task || 'Одоогоор даалгавар алга')}</div>${v?.note ? `<div class="muted">${esc(v.note)}</div>` : ''}
+      ${prog !== null ? `<div class="bar"><i style="width:${prog}%"></i></div>` : ''}</article>`;
+    const kpis = `<div class="kpis">${kpi('7 хоногт дууссан ажил', d7[a.key] || 0)}${kpi('30 хоногт дууссан ажил', d30[a.key] || 0)}${kpi('Сүүлийн идэвх', hist[0] ? rel(hist[0].created_at) : '—')}</div>`;
+    const pill = (st) => `<span class="pill${st === 'done' ? ' bot' : st === 'waiting' ? ' human' : ''}">${esc(AGENT_STATUSES[st] || st)}</span>`;
+    const table = hist.length ? `<div class="tbl"><table><tr><th>Хэзээ</th><th>Төлөв</th><th>Ажил</th></tr>${hist.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td>${pill(x.status)}</td><td>${esc(x.task || '')}</td></tr>`).join('')}</table></div>`
+      : empty(icon.check, 'Энэ агент одоогоор юу ч хийгээгүй байна');
+    await page(res, a.name, `<div class="stack"><div><a href="/admin/office">${icon.back}Бүх агент</a></div>${now}${kpis}
+      <div class="card"><h3 style="margin:0 0 10px">Юу хийсэн бэ</h3>${table}</div>
+      <p class="muted">Сүүлийн 90 хоногийн 200 хүртэлх алхам.</p></div>`, { active: 'office', sub: 'Агентын одоогийн ажил ба түүх' });
   }));
 
   r.get('/admin/approvals', wrap(async (req, res) => {
