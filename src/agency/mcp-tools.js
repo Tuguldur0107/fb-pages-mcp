@@ -12,6 +12,7 @@ import { BRAND_KITS, brandKitForPage, PRODUCTS, PRODUCT_DIR } from './brandkit.j
 import { DRAFT_STATUSES } from './drafts.js';
 import { AGENT_KEYS, AGENT_STATUSES } from './office.js';
 import { approvals, draftStore, officeStore, savePoster } from './index.js';
+import { buildBoard, mediaReader } from './board.js';
 
 export function registerAgencyTools(server, { wrap, resolvePages }) {
   server.registerTool('agency_playbook', {
@@ -81,6 +82,20 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
       scheduleAt, scheduleAtLabel: scheduleAt ? fmtLocal(scheduleAt) : '', idea: a.idea, critic: a.critic, createdBy: 'Контент студи',
     });
     return { draft_id: d.id, status: d.status, page: p.name, review_at: `${config.baseUrl}/admin/approvals`, note: 'Waiting for the owner\'s approval. Not published.' };
+  }));
+
+  server.registerTool('agency_board', {
+    title: 'Agency board snapshot',
+    description: 'Read-only snapshot of the AI agency: every agent\'s desk (status, current task, progress, last update, steps finished in 7 and 30 days), the latest status changes, and recent drafts with page, status (pending, scheduled, published, rejected), time, critic score and a small JPEG thumbnail as a data: URI. Changes nothing.',
+    inputSchema: { drafts: z.number().int().min(0).max(20).optional().describe('How many recent drafts (default 8)') },
+    annotations: { readOnlyHint: true },
+  }, wrap(async ({ drafts = 8 }) => {
+    const pages = await resolvePages(['all']).catch(() => []);
+    const names = new Map(pages.map((p) => [p.id, p.name]));
+    return buildBoard({
+      office: officeStore, drafts: draftStore, draftLimit: drafts, pageName: (id) => names.get(id),
+      readImage: mediaReader({ baseUrl: config.baseUrl, mediaDir: config.mediaDir, fetchImage }),
+    });
   }));
 
   server.registerTool('list_drafts', {
