@@ -85,16 +85,31 @@ const POSITIONS = {
 };
 
 export async function composeVideo({
-  videoUrl, voiceUrl, musicUrl,
+  videoUrl, videoUrls, voiceUrl, musicUrl,
   originalVolume = 0, musicVolume = 0.15, fit9x16 = true, endWithVoice = false,
-  overlays = [],
+  overlays = [], voiceSpeed = 1,
 }) {
   await ensureMediaDir();
   const id = crypto.randomUUID();
   const tmp = await fs.mkdtemp(path.join(config.mediaDir, 'tmp-'));
   try {
     const v = path.join(tmp, 'v');
-    await download(videoUrl, v);
+    // Each clip is a URL or { url, start, end } (seconds within that clip).
+    const clips = (videoUrls && videoUrls.length ? videoUrls : [videoUrl]).filter(Boolean)
+      .map((c) => (typeof c === 'string' ? { url: c } : c));
+    if (!clips.length) throw new Error('A video_url is needed.');
+    const cut = (c) => (c.start != null || c.end != null);
+    if (clips.length === 1 && !cut(clips[0])) await download(clips[0].url, v);
+    else {
+      // Several clips: bring each to 1080x1920 at 30 fps and join them in order (their own audio is dropped).
+      const parts = [];
+      for (const [i, c] of clips.entries()) { const f = path.join(tmp, `c${i}`); await download(c.url, f); parts.push(f); }
+      const trim = (c) => (cut(c) ? `trim=${c.start != null ? `start=${Number(c.start)}` : ''}${c.start != null && c.end != null ? ':' : ''}${c.end != null ? `end=${Number(c.end)}` : ''},setpts=PTS-STARTPTS,` : '');
+      const norm = parts.map((_, i) => `[${i}:v]${trim(clips[i])}scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p[c${i}]`);
+      const join = `${parts.map((_, i) => `[c${i}]`).join('')}concat=n=${parts.length}:v=1:a=0[out]`;
+      await run('ffmpeg', ['-y', ...parts.flatMap((f) => ['-i', f]), '-filter_complex', [...norm, join].join(';'), '-map', '[out]',
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-f', 'mp4', v]);
+    }
     const vInfo = await probe(v);
     let target = vInfo.duration;
     const inputs = [];
@@ -107,9 +122,12 @@ export async function composeVideo({
     if (voiceUrl) {
       const a = path.join(tmp, 'voice');
       await download(voiceUrl, a);
-      if (endWithVoice) target = (await probe(a)).duration;
+      const speed = Math.min(1.5, Math.max(0.8, Number(voiceSpeed) || 1));
+      if (endWithVoice) target = (await probe(a)).duration / speed;
       inputs.push('-i', a);
-      filters.push(`[${idx}:a]aresample=48000,volume=1.0[voice]`);
+      // atempo speeds the voice up without raising its pitch.
+      const tempo = Math.abs(speed - 1) > 0.001 ? `,atempo=${speed.toFixed(3)}` : '';
+      filters.push(`[${idx}:a]aresample=48000${tempo},volume=1.0[voice]`);
       audioLabels.push('[voice]');
       idx += 1;
     }
@@ -117,7 +135,9 @@ export async function composeVideo({
       const m = path.join(tmp, 'music');
       await download(musicUrl, m);
       inputs.push('-stream_loop', '-1', '-i', m);
-      filters.push(`[${idx}:a]aresample=48000,volume=${musicVolume}[music]`);
+      // Music fades out over the last second so the clip doesn't end mid-beat.
+      const fadeAt = target ? Math.max(0, target - 1).toFixed(3) : null;
+      filters.push(`[${idx}:a]aresample=48000,volume=${musicVolume}${fadeAt ? `,afade=t=out:st=${fadeAt}:d=1` : ''}[music]`);
       audioLabels.push('[music]');
       idx += 1;
     }
