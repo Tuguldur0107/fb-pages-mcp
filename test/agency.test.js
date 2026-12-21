@@ -332,3 +332,23 @@ test('reels: the critic gets evenly spaced frames of a video', async () => {
     assert.equal(frames[0].jpeg[0], 0xff, 'JPEG bytes');
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
+
+test('draft_detail: full caption, critic notes, big poster and reel preview', async () => {
+  const { draftDetail } = await import('../src/agency/board.js');
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const png = await createCanvas(1080, 1350).encode('png');
+  const rows = {
+    1: { id: 1, page_id: 'P1', brand: 'chipmo', status: 'pending', caption: 'Урт caption '.repeat(40), idea: 'Санаа', critic: { score: 8, notes: 'Тэнцсэн' }, image_urls: ['https://x.example/a.png'] },
+    2: { id: 2, page_id: 'P1', brand: 'chipmo', status: 'pending', caption: 'Reel', critic: { score: 9 }, image_urls: [], video_url: 'https://x.example/r.mp4' },
+  };
+  const drafts = { async get(id) { return rows[id] || null; } };
+  const d1 = await draftDetail({ drafts, id: 1, readImage: async () => png, pageName: () => 'Chipmo' });
+  assert.equal(d1.caption, rows[1].caption, 'caption is not cut');
+  assert.equal(d1.critic.notes, 'Тэнцсэн');
+  assert.match(d1.images[0], /^data:image\/jpeg;base64,/);
+  assert.equal(d1.video, null);
+  const d2 = await draftDetail({ drafts, id: 2, readImage: async () => png, previewOf: async () => Buffer.from('mp4') });
+  assert.equal(d2.kind, 'reel');
+  assert.equal(d2.video.base64, Buffer.from('mp4').toString('base64'));
+  await assert.rejects(draftDetail({ drafts, id: 9, readImage: async () => png }), /No draft/);
+});

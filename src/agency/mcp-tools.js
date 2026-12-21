@@ -12,8 +12,8 @@ import { BRAND_KITS, brandKitForPage, PRODUCTS, PRODUCT_DIR } from './brandkit.j
 import { DRAFT_STATUSES } from './drafts.js';
 import { AGENT_KEYS, AGENT_STATUSES } from './office.js';
 import { approvals, draftStore, officeStore, savePoster } from './index.js';
-import { buildBoard, mediaReader } from './board.js';
-import { videoFrames } from '../media.js';
+import { buildBoard, draftDetail, mediaReader } from './board.js';
+import { videoFrames, previewVideo } from '../media.js';
 
 export function registerAgencyTools(server, { wrap, resolvePages }) {
   server.registerTool('agency_playbook', {
@@ -99,6 +99,21 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
       office: officeStore, drafts: draftStore, draftLimit: drafts, pageName: (id) => names.get(id),
       readImage: mediaReader({ baseUrl: config.baseUrl, mediaDir: config.mediaDir, fetchImage }),
       frameOf: async (url) => (await videoFrames(url, { count: 1, width: 360 })).frames[0].jpeg,
+    });
+  }));
+
+  server.registerTool('draft_detail', {
+    title: 'One draft in full',
+    description: 'Read-only: one draft (post or reel) with the whole caption, idea, critic score and notes, status, time and the owner\'s decision, plus the poster(s) as JPEG data: URIs and, for a reel, a small MP4 preview as base64. For quick-view pages that cannot load remote media. Changes nothing.',
+    inputSchema: { id: z.number().int().min(1) },
+    annotations: { readOnlyHint: true },
+  }, wrap(async ({ id }) => {
+    const pages = await resolvePages(['all']).catch(() => []);
+    const names = new Map(pages.map((p) => [p.id, p.name]));
+    return draftDetail({
+      drafts: draftStore, id, pageName: (pid) => names.get(pid),
+      readImage: mediaReader({ baseUrl: config.baseUrl, mediaDir: config.mediaDir, fetchImage }),
+      previewOf: (url) => previewVideo(url),
     });
   }));
 

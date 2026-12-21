@@ -79,3 +79,47 @@ export async function buildBoard({ office, drafts, pageName = () => null, readIm
     drafts: recent,
   };
 }
+
+const previews = new Map();
+
+/**
+ * One draft in full for a detail view: whole caption, idea, critic notes, the owner's decision, the
+ * poster(s) as 1080 px JPEG data: URIs, and for a reel a small MP4 preview as base64 (pages cannot
+ * load remote media). readImage(url) -> Buffer; previewOf(url) -> MP4 Buffer.
+ */
+export async function draftDetail({ drafts, id, pageName = () => null, readImage, previewOf = null }) {
+  const x = await drafts.get(id);
+  if (!x) throw new Error(`No draft #${id}.`);
+  const now = Date.now();
+  const scheduled = x.status === 'published' && x.result?.scheduled && x.schedule_at && new Date(x.schedule_at).getTime() > now;
+  const images = [];
+  for (const url of (x.image_urls || []).slice(0, 4)) {
+    let uri = null;
+    try {
+      const img = await loadImage(await readImage(url));
+      const w = Math.min(1080, img.width);
+      const c = createCanvas(w, Math.round((img.height / img.width) * w));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      uri = `data:image/jpeg;base64,${(await c.encode('jpeg', 82)).toString('base64')}`;
+    } catch { uri = null; }
+    images.push(uri);
+  }
+  let video = null;
+  if (x.video_url && previewOf) {
+    if (!previews.has(x.video_url)) {
+      try { previews.set(x.video_url, (await previewOf(x.video_url)).toString('base64')); } catch { previews.set(x.video_url, null); }
+      if (previews.size > 20) previews.delete(previews.keys().next().value);
+    }
+    const b64 = previews.get(x.video_url);
+    video = b64 ? { mime: 'video/mp4', base64: b64 } : null;
+  }
+  return {
+    id: x.id, page: pageName(x.page_id) || x.brand || x.page_id, brand: x.brand, kind: x.video_url ? 'reel' : 'post',
+    status: scheduled ? 'scheduled' : x.status,
+    status_label: scheduled ? 'Товлогдсон' : x.status === 'published' ? 'Нийтэлсэн' : DRAFT_STATUSES[x.status] || x.status,
+    schedule_at: x.schedule_at, caption: x.caption, idea: x.idea || null,
+    critic: x.critic ? { score: x.critic.score ?? null, notes: x.critic.notes || null } : null,
+    decided_by: x.decided_by || null, decided_at: x.decided_at || null, note: x.note || null, error: x.error || null,
+    created_at: x.created_at, images, video,
+  };
+}
