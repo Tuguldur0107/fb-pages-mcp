@@ -120,7 +120,13 @@ async function startAdmin() {
   const office = {
     rows: [{ agent: 'critic', status: 'working', task: 'Постер #1-г шалгаж байна <b>', note: null, progress: 60, draft_id: 1, updated_at: new Date() }],
     async list() { return this.rows; },
-    async log() { return [{ agent: 'critic', status: 'working', task: 'Постер #1-г шалгаж байна', created_at: new Date() }]; },
+    logs: [
+      { agent: 'critic', status: 'done', task: 'Постер #1 тэнцсэн <i>', note: '8/10', draft_id: 1, created_at: new Date() },
+      { agent: 'critic', status: 'working', task: 'Постер #1-г шалгаж байна', note: null, draft_id: null, created_at: new Date() },
+      { agent: 'composer', status: 'done', task: 'Постер #1 эвлүүлсэн', note: null, draft_id: null, created_at: new Date() },
+    ],
+    async log(limit, agent = null) { return this.logs.filter((x) => !agent || x.agent === agent).slice(0, limit); },
+    async doneCounts() { return { critic: { week: 3, month: 5, last_done_at: new Date() } }; },
   };
   const approvals = {
     async approve(id, v) { approveCalls.push(['approve', id, v]); return drafts.claim(id, v); },
@@ -159,6 +165,17 @@ test('admin: office board and approval queue (owner approves, staff cannot)', as
     for (const a of AGENTS) assert.ok(office.includes(a.name), a.name);
     assert.ok(office.includes('Постер #1-г шалгаж байна &lt;b&gt;'), 'task text is escaped');
     assert.ok(office.includes('width:60%'));
+    assert.ok(office.includes('href="/admin/office/critic"'), 'desk links to its history');
+    assert.ok(office.includes('7 хоногт 3 ажил дууссан'));
+
+    const critic = await (await t.get('/admin/office/critic', owner)).text();
+    assert.ok(critic.includes('Постер #1 тэнцсэн &lt;i&gt;'), 'done step listed, escaped');
+    assert.ok(!critic.includes('Постер #1-г шалгаж байна</td>'), 'only finished steps by default');
+    assert.ok(!critic.includes('Постер #1 эвлүүлсэн'), 'other agents left out');
+    assert.ok(critic.includes('пост #1'));
+    const all = await (await t.get('/admin/office/critic?show=all', owner)).text();
+    assert.ok(all.includes('Постер #1-г шалгаж байна'), 'all changes on the second tab');
+    assert.ok((await (await t.get('/admin/office/nobody', owner)).text()).includes('Ийм агент алга'));
 
     const q = await (await t.get('/admin/approvals', owner)).text();
     assert.ok(q.includes('Caption &lt;script&gt;') && !q.includes('Caption <script>'));
@@ -178,6 +195,7 @@ test('admin: office board and approval queue (owner approves, staff cannot)', as
     assert.equal((await t.get('/admin/approvals', staff)).status, 403);
     assert.equal((await t.post('/admin/approvals/1', { decision: 'approve', caption: 'x' }, staff)).status, 403);
     assert.equal((await t.get('/admin/office', staff)).status, 200, 'staff can watch the office');
+    assert.equal((await t.get('/admin/office/critic', staff)).status, 200, 'staff can see an agent history');
   } finally { t.server.close(); }
 });
 
@@ -213,5 +231,12 @@ test('postgres: drafts and office tables', { skip: !process.env.TEST_DATABASE_UR
     assert.equal(rows[0].status, 'done');
     assert.equal(rows[0].draft_id, d.id);
     assert.equal((await office.log(10)).length, 2);
+    await office.setStatus('composer', { status: 'done', task: 'Эвлүүлсэн' });
+    const mine = await office.log(10, 'critic');
+    assert.equal(mine.length, 2);
+    assert.equal(mine[0].draft_id, d.id, 'log keeps the draft');
+    const counts = await office.doneCounts();
+    assert.equal(counts.critic.week, 1);
+    assert.equal(counts.composer.month, 1);
   } finally { await pool.end(); }
 });
