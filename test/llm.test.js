@@ -20,10 +20,10 @@ test('request shape: default model, cached system prompt, brand tools', async ()
   assert.equal(out.text, 'Сайн уу');
   assert.equal(c.reqs[0].model, 'claude-haiku-5-5');
   assert.deepEqual(c.reqs[0].system[0].cache_control, { type: 'ephemeral' });
-  assert.deepEqual(c.reqs[0].tools.map((t) => t.name), ['save_lead', 'handoff_to_human', 'note_unknown_question', 'send_price_offer', 'think_harder']);
+  assert.deepEqual(c.reqs[0].tools.map((t) => t.name), ['save_lead', 'handoff_to_human', 'note_unknown_question', 'send_price_offer', 'send_images', 'think_harder']);
   const c2 = fakeClient([msg([{ type: 'text', text: 'x' }])]);
   await createLlm({ model: 'm', hardModel: 'h', client: c2 }).respond({ system: 'S', brand: entry, history: [{ role: 'user', text: 'hi' }] });
-  assert.ok(!c2.reqs[0].tools.some((t) => t.name === 'send_price_offer'));
+  assert.ok(!c2.reqs[0].tools.some((t) => ['send_price_offer', 'send_images'].includes(t.name)));
 });
 
 test('tool loop: collects actions, sends tool results, returns final text', async () => {
@@ -70,4 +70,10 @@ test('system prompts load each brand knowledge base and the price rules', () => 
   assert.doesNotMatch(c, /9,350,000/);
   assert.match(e, /79,000₮/);
   assert.doesNotMatch(e, /send_price_offer/);
+});
+
+test('chipmo knowledge: partners, customers and technology are in the prompt', () => {
+  const s = systemPromptFor('chipmo');
+  for (const x of ['Chainway', 'SmartERP', 'Asterisk', 'Orchard', 'Artlab', 'IO Technology', 'Mobicom', 'Noyon', 'Naran Lifestyle', 'Passive UHF', 'send_images']) assert.ok(s.includes(x), x);
+  assert.ok(!systemPromptFor('entry').includes('send_images'));
 });

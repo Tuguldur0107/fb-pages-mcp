@@ -2,6 +2,7 @@
 import { costUsd } from './pricing.js';
 import { defaultAutoReply, commentMatches, getIceAnswers } from './settings.js';
 import { sendRefs, bizproPath } from './attachments.js';
+import { pickTopics, topicPath, topicMarker } from './topics.js';
 
 export const PRICE_OFFER_MARKER = '[Үнийн саналын 11 зураг илгээсэн]';
 export const COMMENT_OFFER_MARKER = '[Коммент: үнийн санал санал болгосон]';
@@ -36,6 +37,26 @@ async function sendOffer(deps, ev, conv, refs, who) {
   if (sent) await deps.store.addMessage(conv.id, 'system', PRICE_OFFER_MARKER);
   return sent;
 }
+
+// Sends single images by topic. The marker lists only what went out, so the model's history stays true.
+async function sendTopics(deps, ev, conv, topics, who) {
+  const sent = [];
+  try {
+    for (const key of topics) {
+      await deps.messenger.sendImageFile(ev.page_id, ev.psid, topicPath(deps.assetsDir, key));
+      sent.push(key);
+    }
+  } catch (e) {
+    console.error('[bot] topic images failed', e.message);
+    await deps.notify.send(`⚠️ Зураг илгээж чадсангүй (${who}): ${e.message}`);
+  }
+  if (sent.length) await deps.store.addMessage(conv.id, 'system', topicMarker(sent));
+  return sent;
+}
+
+// The model sees our system records in its history and may copy one; customers must never get it.
+const RECORD = /\[(?:Зураг илгээсэн|Үнийн саналын \d+ зураг илгээсэн|Ажилтанд мэдэгдсэн|Коммент)[^\]]*\]/gu;
+export const stripRecords = (text) => String(text || '').replace(RECORD, '').replace(/\n{3,}/g, '\n\n').trim();
 
 const digits = (v) => String(v || '').replace(/\D/g, '').slice(-8);
 // Same contact: the new call brings no phone number that differs from the open lead's.
@@ -196,7 +217,7 @@ export async function handleEvent(ev, deps) {
   const out = await deps.llm.respond({ system, brand, history });
 
   const names = new Set(out.actions.map((a) => a.name));
-  let text = out.text;
+  let text = stripRecords(out.text);
   if (!text && names.has('handoff_to_human')) text = HANDOFF_TEXT;
   if (text) {
     await deps.messenger.sendText(ev.page_id, ev.psid, text);
@@ -220,10 +241,18 @@ export async function handleEvent(ev, deps) {
     await notify.send(`🧲 Шинэ лид (${who})\nНэр: ${l.name || '-'}\nУтас: ${l.phone || '-'}\nБайгууллага: ${l.company || '-'}\nХэрэгцээ: ${l.need || '-'}\nСүүлийн мессеж: ${ev.text}`);
   }
 
+  let offerSent = [];
   if ((autoOffer || names.has('send_price_offer')) && brand.priceOffer) {
     if (!(await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, weekAgo))) {
-      result.imagesSent = await sendOffer(deps, ev, conv, autoOffer ? offerRefs : cfg.attachments, who);
+      offerSent = autoOffer ? offerRefs : cfg.attachments;
+      result.imagesSent = await sendOffer(deps, ev, conv, offerSent, who);
     }
+  }
+  if (brand.priceOffer) {
+    let topics = pickTopics(out.actions, offerSent);
+    // The full offer went out a few days ago and is not repeated: send the package comparison, so the reply is not an empty promise.
+    if (names.has('send_price_offer') && !offerSent.length && !topics.length && cfg.attachments.length) topics = ['package_compare'];
+    if (topics.length) result.topicsSent = await sendTopics(deps, ev, conv, topics, who);
   }
 
   for (const a of out.actions.filter((x) => x.name === 'note_unknown_question')) {

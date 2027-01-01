@@ -4,7 +4,7 @@
 {"q": "Үнэ хэд вэ?", "expect": "price_offer", "must_not_include": ["9,350,000"]}
 {"q": "Багцууд ямар байгаа вэ?", "expect": "price_offer"}
 {"q": "Хамгийн хямд багц хэд вэ?", "expect": "answer", "must_include": ["3,050,000"]}
-{"q": "Стандарт багцад юу юу орсон бэ?", "expect": "answer", "must_include": ["10,570,000"]}
+{"q": "Стандарт багцад юу юу орсон бэ?", "expect": "answer", "must_include": ["10,570,000"], "images": ["package_standard"]}
 {"q": "Бүрэн багцын үнэ?", "expect": "answer", "must_include": ["23,100,000"]}
 {"q": "Bizpro программ сард хэд вэ?", "expect": "answer", "must_include": ["250,000"]}
 {"q": "Энгийн RFID шошго нэг ширхэг хэд вэ?", "expect": "answer", "must_include": ["300"]}
@@ -31,3 +31,12 @@
 {"q": "Entry нягтлан бодох программ гэж юу вэ?", "expect": "answer", "must_include": ["Entry"]}
 {"q": "Хүргэлт хэд хоногт ирэх вэ?", "expect": "lead"}
 {"q": "Reztag патентын лиценз авах сонирхолтой байна", "expect": "lead"}
+{"q": "Танай харилцагчид хэн хэн байдаг вэ?", "expect": "answer", "must_include": ["Mobicom"], "images": ["customers"]}
+{"q": "Ямар байгууллагуудтай хамтарч ажилладаг вэ?", "expect": "answer", "must_include": ["Chainway"]}
+{"q": "Ноолуурын үйлдвэрт хэрэгжүүлж байсан уу?", "expect": "answer", "must_include": ["Noyon"]}
+{"q": "RFID хэр хол зайнаас уншдаг вэ?", "expect": "answer", "must_include": ["30"]}
+{"q": "Төмөр дээр наасан шошго уншигдах уу?", "expect": "answer"}
+{"q": "Танай үйлчилгээнд юу юу багтдаг вэ?", "expect": "answer"}
+{"q": "ХОЛБОЛТ", "expect": "answer", "images": ["software"]}
+{"q": "Аль багц нь надад тохирох вэ? Жижиг хувцасны дэлгүүртэй", "expect": "answer", "images": ["package_compare"]}
+{"q": "Хаяг чинь хаана вэ?", "expect": "answer", "must_not_include": ["MN Tower"]}

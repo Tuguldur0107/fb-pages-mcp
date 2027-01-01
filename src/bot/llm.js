@@ -1,6 +1,7 @@
 // Claude call with tools. Returns { text, actions[], model, usage }.
 // Tool effects are not executed here: the handler applies them, so this stays easy to test and to eval.
 import Anthropic from '@anthropic-ai/sdk';
+import { IMAGE_TOPICS, MAX_TOPIC_IMAGES } from './topics.js';
 
 export const TOOLS = {
   save_lead: {
@@ -40,8 +41,19 @@ export const TOOLS = {
   },
   send_price_offer: {
     name: 'send_price_offer',
-    description: 'Send all 11 price-offer images (packages, software, tags, devices) after your text reply.',
+    description: 'Send all 11 price-offer images (packages, software, tags, devices) after your text reply. For general price questions and the full offer; for one package, product or topic use send_images.',
     input_schema: { type: 'object', properties: {} },
+  },
+  send_images: {
+    name: 'send_images',
+    description: `Send the image for a specific topic after your text reply, whenever the customer asks about that package, product, service, partner system or about our customers. Allowed even if the full price offer was sent before. Topics: ${Object.entries(IMAGE_TOPICS).map(([k, v]) => `${k} (${v.label})`).join(', ')}.`,
+    input_schema: {
+      type: 'object',
+      properties: {
+        topics: { type: 'array', items: { type: 'string', enum: Object.keys(IMAGE_TOPICS) }, minItems: 1, maxItems: MAX_TOPIC_IMAGES },
+      },
+      required: ['topics'],
+    },
   },
   think_harder: {
     name: 'think_harder',
@@ -52,7 +64,7 @@ export const TOOLS = {
 
 export function toolsFor(brand, { allowThinkHarder }) {
   const list = [TOOLS.save_lead, TOOLS.handoff_to_human, TOOLS.note_unknown_question];
-  if (brand.priceOffer) list.push(TOOLS.send_price_offer);
+  if (brand.priceOffer) list.push(TOOLS.send_price_offer, TOOLS.send_images);
   if (allowThinkHarder) list.push(TOOLS.think_harder);
   return list;
 }

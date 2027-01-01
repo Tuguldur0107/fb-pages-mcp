@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handleEvent, HANDOFF_TEXT, PRICE_OFFER_MARKER, STAFF_ALERT_MARKER, isGreeting, isOfferRequest, promisesStaff, toHistory } from '../src/bot/handler.js';
+import { existsSync } from 'node:fs';
+import { IMAGE_TOPICS, pickTopics, topicPath } from '../src/bot/topics.js';
+import { handleEvent, stripRecords, HANDOFF_TEXT, PRICE_OFFER_MARKER, STAFF_ALERT_MARKER, isGreeting, isOfferRequest, promisesStaff, toHistory } from '../src/bot/handler.js';
 import { brandForPage } from '../src/bot/brands.js';
 import { memoryStore, fakeMessenger, fakeNotify, scriptedLlm } from './helpers.js';
 
@@ -89,8 +91,11 @@ test('send_price_offer sends all 11 images once per week, only for chipmo', asyn
   assert.match(imgs[0].file, /chipmo-une-sanal-01\.png$/);
   assert.match(imgs[10].file, /chipmo-une-sanal-11\.png$/);
   assert.equal(d.messenger.sent[0].type, 'text');
+  // Asked again within the week: the set is not repeated, only the comparison page goes.
   await handleEvent(msg('m2', 'Дахиад явуулаач'), d);
-  assert.equal(d.messenger.sent.filter((x) => x.type === 'image').length, 11);
+  const again = d.messenger.sent.filter((x) => x.type === 'image').slice(11);
+  assert.equal(again.length, 1);
+  assert.match(again[0].file, /chipmo-une-sanal-11\.png$/);
   assert.ok(d.store.s.msgs.some((m) => m.text === PRICE_OFFER_MARKER));
   const e = deps([{ text: 'x', actions: [{ name: 'send_price_offer', input: {} }] }]);
   await handleEvent(msg('m1', 'Үнэ', ENTRY), e);
@@ -230,4 +235,64 @@ test('text checks: greeting, offer request, staff promise', () => {
   for (const t of ['Үнийн санал хэзээ ирэх вэ?', 'Үнэ']) assert.ok(!isOfferRequest(t), t);
   for (const t of ['Менежер удахгүй холбогдоно.', 'Тийм. Эсвэл ажилтан танд хэлэх болно.', 'Албан ёсны саналыг менежер утсаар холбогдож гаргана.']) assert.ok(promisesStaff(t), t);
   for (const t of ['Утасны дугаараа үлдээвэл менежер холбогдоно.', 'Нэр, утсаа үлдээгээрэй, менежер холбогдож цаг тохирно.', 'Эцсийн үнийг барааны тоогоор ажилтан гаргана.', 'Хэрэв хүсэж байгаа бол ажилтан холбогдоно.']) assert.ok(!promisesStaff(t), t);
+});
+
+// ---------- Images by topic ----------
+test('send_images sends only the asked page, also after the full offer, and records it', async () => {
+  const d = deps([
+    { text: 'Үнийн санал доор байна.', actions: [{ name: 'send_price_offer', input: {} }] },
+    { text: 'Стандарт багц 10,570,000₮.', actions: [{ name: 'send_images', input: { topics: ['package_standard'] } }] },
+  ]);
+  await handleEvent(msg('m1', 'Үнэ хэд вэ?'), d);
+  assert.equal(d.messenger.sent.filter((s) => s.type === 'image').length, 11);
+  const r = await handleEvent(msg('m2', 'Стандарт багцад юу орсон бэ?'), d);
+  assert.deepEqual(r.topicsSent, ['package_standard']);
+  const images = d.messenger.sent.filter((s) => s.type === 'image');
+  assert.equal(images.length, 12);
+  assert.match(images.at(-1).file, /bizpro\/chipmo-une-sanal-09\.png$/);
+  assert.ok(d.store.s.msgs.some((m) => m.role === 'system' && m.text === '[Зураг илгээсэн: Стандарт багц]'));
+});
+
+test('a page already in the full offer is not sent twice; the customers image still goes', async () => {
+  const d = deps([{ text: 'x', actions: [{ name: 'send_price_offer', input: {} }, { name: 'send_images', input: { topics: ['package_full', 'customers'] } }] }]);
+  const r = await handleEvent(msg('m1', 'Үнэ, харилцагчид?'), d);
+  assert.deepEqual(r.topicsSent, ['customers']);
+  assert.equal(d.messenger.sent.filter((s) => s.type === 'image').length, 12);
+});
+
+test('the full offer asked again within the limit sends the comparison page instead of nothing', async () => {
+  const d = deps([{ text: 'Доор илгээлээ.', actions: [{ name: 'send_price_offer', input: {} }] }]);
+  await handleEvent(msg('m1', 'Үнэ?'), d);
+  const r = await handleEvent(msg('m2', 'Багцын зургаа дахиад явуулаач'), d);
+  assert.deepEqual(r.topicsSent, ['package_compare']);
+  assert.equal(d.messenger.sent.filter((s) => s.type === 'image').length, 12);
+});
+
+test('unknown topics are dropped, at most 4 go out, and Entry never sends Chipmo images', async () => {
+  const actions = [{ name: 'send_images', input: { topics: ['toString', 'tags', 'tags', 'printers', 'handhelds', 'software', 'customers'] } }];
+  assert.deepEqual(pickTopics(actions), ['tags', 'printers', 'handhelds', 'software']);
+  assert.deepEqual(pickTopics([{ name: 'send_images', input: {} }]), []);
+  const d = deps([{ text: 'x', actions }]);
+  await handleEvent(msg('m1', 'a', ENTRY), d);
+  assert.equal(d.messenger.sent.filter((s) => s.type === 'image').length, 0);
+});
+
+test('every topic points to an existing image', () => {
+  for (const k of Object.keys(IMAGE_TOPICS)) assert.ok(existsSync(topicPath('assets', k)), k);
+});
+
+test('a failed topic image alerts staff and is not recorded as sent', async () => {
+  const d = deps([{ text: 'x', actions: [{ name: 'send_images', input: { topics: ['tags'] } }] }]);
+  d.messenger.sendImageFile = async () => { throw new Error('boom'); };
+  await handleEvent(msg('m1', 'Шошго?'), d);
+  assert.match(d.notify.notes[0], /Зураг илгээж чадсангүй/);
+  assert.ok(!d.store.s.msgs.some((m) => m.text.startsWith('[Зураг илгээсэн')));
+});
+
+test('system records copied by the model never reach the customer', async () => {
+  assert.equal(stripRecords('Сайн байна уу\n[Зураг илгээсэн: Эхлэл багц]'), 'Сайн байна уу');
+  assert.equal(stripRecords('[Захиалга] хэвээр'), '[Захиалга] хэвээр');
+  const d = deps([{ text: 'Энд байна. [Үнийн саналын 11 зураг илгээсэн]' }]);
+  await handleEvent(msg('m1', 'a'), d);
+  assert.equal(d.messenger.sent[0].text, 'Энд байна.');
 });
