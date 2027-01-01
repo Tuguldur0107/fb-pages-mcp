@@ -8,8 +8,8 @@ const MAX_SCHEDULE_SEC = 29 * 24 * 3600; // keep inside Meta's ~30 day window
 
 export function checkScheduleWindow(date) {
   const delta = unix(date) - unix(new Date());
-  if (delta < MIN_SCHEDULE_SEC) throw new Error('Scheduled time must be at least 10 minutes in the future.');
-  if (delta > MAX_SCHEDULE_SEC) throw new Error('Scheduled time must be within 29 days.');
+  if (delta < MIN_SCHEDULE_SEC) throw new Error('Нийтлэх цаг одооноос дор хаяж 10 минутын дараа байх ёстой.');
+  if (delta > MAX_SCHEDULE_SEC) throw new Error('Нийтлэх цаг 29 хоногоос хэтрэхгүй байх ёстой.');
 }
 
 // ---------- Feed posts (text / link / photos / video) ----------

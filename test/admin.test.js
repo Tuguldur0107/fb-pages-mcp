@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import express from 'express';
 
-import { createAdminRouter } from '../src/admin.js';
-import { createBotActions } from '../src/bot/actions.js';
+import { createAdminRouter, safeNext } from '../src/admin.js';
+import { layout } from '../src/admin/ui.js';
+import { createBotActions, replyWindowLeft } from '../src/bot/actions.js';
 import { createSettings } from '../src/bot/settings.js';
 
 function fakes() {
@@ -14,7 +16,7 @@ function fakes() {
   const store = {
     async stats() { return { user_messages: 1, bot_messages: 1, staff_messages: 0, ai_calls: 1, input_tokens: 10, output_tokens: 5, leads: 1, active_conversations: 1, human_conversations: 0 }; },
     async usageByModel() { return [{ model: 'claude-haiku-5-5', calls: 3, input_tokens: 1000000, output_tokens: 200000 }, { model: 'claude-sonnet-5-5', calls: 1, input_tokens: 10000, output_tokens: 1000 }]; },
-    async daily() { return [{ day: '2026-12-17', user_messages: 1, bot_messages: 1, ai_calls: 1 }]; },
+    async daily() { return [{ day: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10), user_messages: 1, bot_messages: 1, ai_calls: 1 }]; },
     async dailyUsage() { return [{ day: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10), model: 'claude-haiku-5-5', input_tokens: 1000, output_tokens: 500 }]; },
     async listEvents({ resolved }) { return resolved ? [] : [{ id: 7, conversation_id: 1, kind: 'unknown', question: 'Ажлын цаг <x>?', detail: 'алга', created_at: now, page_name: 'Chipmo' }]; },
     async resolveEvent(id) { calls.push(['resolve', id]); return true; },
@@ -341,7 +343,7 @@ test('admin files: owner uploads an image or PDF, the type is checked, staff can
     assert.equal(got.headers.get('content-type'), 'image/png');
     assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
     assert.deepEqual(Buffer.from(await got.arrayBuffer()), png);
-    assert.equal((await t.get(`/admin/files/${j.id}`)).headers.get('location'), '/admin/login', 'needs login');
+    assert.equal((await t.get(`/admin/files/${j.id}`)).headers.get('location'), '/admin/login?next=%2Fadmin%2Ffiles%2F2', 'needs login');
     assert.ok(t.store.audits.some((a) => a.action === 'file_upload'));
     // staff
     await t.post('/admin/users', { name: 'Сүхбат', username: 'sukhbat', password: 'chipmo2026sales', role: 'staff' }, owner);
@@ -351,5 +353,141 @@ test('admin files: owner uploads an image or PDF, the type is checked, staff can
     // delete
     assert.match((await t.post(`/admin/files/${j.id}/delete`, {}, owner)).headers.get('location'), /ok=/);
     assert.equal((await t.get(`/admin/files/${j.id}`, owner)).status, 404);
+  } finally { t.server.close(); }
+});
+
+// Runs the page's own script with a stub document and returns its submit handler.
+function submitHandler(confirmed = true) {
+  const js = layout('x', '').match(/<script>([\s\S]*?)<\/script>/)[1];
+  const on = {}; const asked = [];
+  const document = { documentElement: { dataset: {} }, addEventListener: (k, fn) => { on[k] = fn; }, querySelector: () => null, querySelectorAll: () => [] };
+  vm.runInNewContext(js, { document, localStorage: { getItem: () => null }, setTimeout, confirm: (q) => { asked.push(q); return confirmed; } });
+  on.DOMContentLoaded();
+  const submit = (buttons, submitter, elements = {}) => {
+    const e = { defaultPrevented: false, submitter, target: { elements, querySelectorAll: () => buttons }, preventDefault() { this.defaultPrevented = true; } };
+    on.submit(e);
+    return e;
+  };
+  return { submit, asked };
+}
+
+test('forms: the pressed button stays enabled while the browser builds the form data', async () => {
+  const h = submitHandler();
+  const approve = { value: 'approve', disabled: false }; const reject = { value: 'reject', disabled: false };
+  h.submit([approve, reject], approve);
+  assert.equal(approve.disabled, false, 'a disabled button would lose decision=approve');
+  await new Promise((r) => setTimeout(r, 5));
+  assert.ok(approve.disabled && reject.disabled, 'then both are off, so a second click sends nothing');
+});
+
+test('forms: approving with no time asks first, because the post goes public at once', () => {
+  const approve = { value: 'approve' }; const reject = { value: 'reject' };
+  const no = submitHandler(false);
+  assert.equal(no.submit([approve], approve, { schedule_at: { value: '' } }).defaultPrevented, true);
+  assert.equal(no.asked.length, 1);
+  assert.equal(no.submit([approve], approve, { schedule_at: { value: '2027-01-03T20:00' } }).defaultPrevented, false);
+  assert.equal(no.submit([reject], reject, { schedule_at: { value: '' } }).defaultPrevented, false);
+  assert.equal(no.submit([approve], approve, {}).defaultPrevented, false, 'a staff request has no time');
+  assert.equal(no.asked.length, 1);
+});
+
+test('staff request: a form without a decision neither approves nor rejects', async () => {
+  const t = await start();
+  try {
+    const owner = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
+    await t.store.requestFbUser({ fbId: '77', name: 'Сүхбат' });
+    const u = t.store.users[0];
+    assert.match((await t.post('/admin/users/1/decide', { role: 'staff' }, owner)).headers.get('location'), /err=/);
+    assert.ok(u.pending && !u.active, 'still waiting');
+    assert.match((await t.post('/admin/users/1/decide', { role: 'staff', decision: 'approve' }, owner)).headers.get('location'), /ok=/);
+    assert.ok(!u.pending && u.active);
+  } finally { t.server.close(); }
+});
+
+test('phone tabs: the owner gets approvals with a count, staff get questions', () => {
+  const tabs = (html) => html.match(/<nav class="tabs-m">([\s\S]*?)<\/nav>/)[1];
+  const badges = { chats: 2, questions: 4, approvals: 8 };
+  const owner = tabs(layout('x', '', { user: { name: 'A', role: 'owner' }, badges }));
+  assert.match(owner, /href="\/admin\/approvals"[\s\S]*?<span class="count">8<\/span>/);
+  assert.match(owner, /href="\/admin\/conversations"[\s\S]*?<span class="count">2<\/span>/);
+  assert.ok(!owner.includes('/admin/questions') && owner.includes('count dot'), 'questions wait behind the menu');
+  const staff = tabs(layout('x', '', { user: { name: 'B', role: 'staff' }, badges }));
+  assert.ok(!staff.includes('/admin/approvals') && staff.includes('/admin/questions'));
+});
+
+test('safeNext: only our own /admin pages', () => {
+  for (const ok of ['/admin/approvals?post=12', '/admin/c/5', '/admin?ok=1']) assert.equal(safeNext(ok), ok);
+  for (const bad of ['', '/admin', 'https://evil.example/admin/', '//evil.example/admin/', '/\\evil.example', '/admin/\\evil', '/admin/../auth/login', '/admin/login', '/admin/login?next=/admin/c/1', '/admin/logout', '/administrator', '/admin/c/1 2', `/admin/${'x'.repeat(400)}`]) assert.equal(safeNext(bad), '', bad);
+});
+
+test('login: lasts 30 days and returns to the page that was asked for', async () => {
+  const t = await start();
+  try {
+    const go = await t.get('/admin/c/1?status=human');
+    const to = go.headers.get('location');
+    assert.equal(to, '/admin/login?next=%2Fadmin%2Fc%2F1%3Fstatus%3Dhuman');
+    const form = await (await t.get(to)).text();
+    assert.ok(form.includes('name="next" value="/admin/c/1?status=human"'));
+    assert.ok(form.includes('/admin/login/facebook?next=%2Fadmin%2Fc%2F1'));
+    assert.equal((await t.post('/admin/login', { secret: 'nope', next: '/admin/c/1' })).headers.get('location'), '/admin/login?err=1&next=%2Fadmin%2Fc%2F1');
+    const ok = await t.post('/admin/login', { secret: 's3cret', next: '/admin/c/1' });
+    assert.equal(ok.headers.get('location'), '/admin/c/1');
+    assert.match(ok.headers.get('set-cookie'), /Max-Age=2592000/);
+    assert.equal((await t.post('/admin/login', { secret: 's3cret', next: 'https://evil.example/admin/' })).headers.get('location'), '/admin');
+
+    // Facebook login keeps the page too.
+    await t.store.requestFbUser({ fbId: '9001', name: 'Бат' }); await t.store.decideUser(1, { approve: true });
+    const fb = await t.get('/admin/login/facebook?next=%2Fadmin%2Fc%2F1');
+    const state = new URL(fb.headers.get('location')).searchParams.get('state');
+    const done = await t.get(`/admin/login/facebook/callback?code=c1&state=${state}`, fb.headers.get('set-cookie').split(';')[0]);
+    assert.ok((await done.text()).includes('url=/admin/c/1"'));
+
+    // A link from another site arrives without the Strict cookie: the page opens itself once more.
+    const cross = await fetch(`${t.base}/admin/c/1`, { redirect: 'manual', headers: { 'sec-fetch-site': 'cross-site' } });
+    assert.equal(cross.status, 200);
+    assert.ok((await cross.text()).includes('url=/admin/c/1"'));
+  } finally { t.server.close(); }
+});
+
+test('login: old sessions can work but not delete data or change accounts', async () => {
+  const t = await start();
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() - 5 * 86400_000;
+    const old = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
+    Date.now = realNow;
+    assert.equal((await t.get('/admin/c/1', old)).status, 200, 'five days later still logged in');
+    let deleted = false;
+    t.store.deleteUserData = async () => { deleted = true; return { messages: 1, leads: 1 }; };
+    assert.match((await t.post('/admin/c/1/delete', {}, old)).headers.get('location'), /^\/admin\/login\?again=1/);
+    assert.match((await t.post('/admin/users', { name: 'X', username: 'xxx', password: 'chipmo2026sales' }, old)).headers.get('location'), /^\/admin\/login\?again=1/);
+    assert.ok(!deleted && t.store.users.length === 0);
+    assert.ok((await (await t.get('/admin/users', old)).text()).includes('Дахин нэвтрэх'));
+    const fresh = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
+    assert.match((await t.post('/admin/c/1/delete', {}, fresh)).headers.get('location'), /ok=/);
+    assert.ok(deleted);
+    Date.now = () => realNow() + 31 * 86400_000;
+    assert.match((await t.get('/admin/c/1', fresh)).headers.get('location'), /^\/admin\/login/, 'over after 30 days');
+  } finally { Date.now = realNow; t.server.close(); }
+});
+
+test('chat: shows the time left to answer, and explains when it is over', async () => {
+  const now = Date.now();
+  assert.equal(replyWindowLeft(null), 0);
+  assert.equal(replyWindowLeft(new Date(now - 25 * 3600_000), now), 0);
+  assert.equal(replyWindowLeft(new Date(now - 21 * 3600_000), now), 3 * 3600_000);
+  const t = await start();
+  try {
+    const sess = (await t.post('/admin/login', { secret: 's3cret' })).headers.get('set-cookie').split(';')[0];
+    t.store.lastUserMessageAt = async () => new Date(Date.now() - 21.5 * 3600_000);
+    let html = await (await t.get('/admin/c/1', sess)).text();
+    assert.match(html, /class="window soon">Хариулах хугацаа: 2 цаг (29|30) мин үлдлээ/);
+    assert.ok(html.includes('name="text"'));
+    t.store.lastUserMessageAt = async () => new Date(Date.now() - 30 * 3600_000);
+    html = await (await t.get('/admin/c/1', sess)).text();
+    assert.ok(html.includes('Хариулах хугацаа дууссан') && !html.includes('name="text"') && html.includes('href="tel:9911"'));
+    const r = await t.post('/admin/c/1/reply', { text: 'Сайн уу' }, sess);
+    assert.match(decodeURIComponent(r.headers.get('location')), /err=Харилцагч сүүлийн 24 цагт/);
+    assert.ok(!t.calls.some((c) => c[0] === 'send'));
   } finally { t.server.close(); }
 });

@@ -1,5 +1,9 @@
 // Actions shared by the MCP tools and the admin dashboard.
 const HOUR = 3600_000;
+export const REPLY_WINDOW_MS = 24 * HOUR;
+
+/** Milliseconds left to answer a customer (Messenger allows 24h after their last message); 0 when closed. */
+export const replyWindowLeft = (last, now = Date.now()) => (last ? Math.max(0, new Date(last).getTime() + REPLY_WINDOW_MS - now) : 0);
 
 export function createBotActions({ store, messenger, pauseHours }) {
   return {
@@ -16,8 +20,8 @@ export function createBotActions({ store, messenger, pauseHours }) {
       const c = await store.getConversation(convId);
       if (!c) throw new Error(`Conversation ${convId} not found`);
       const last = await store.lastUserMessageAt(convId);
-      if (!last || Date.now() - new Date(last).getTime() > 24 * HOUR) {
-        throw new Error('The customer last wrote more than 24 hours ago; Messenger policy does not allow a normal reply now.');
+      if (!replyWindowLeft(last)) {
+        throw new Error('Харилцагч сүүлийн 24 цагт бичээгүй тул Messenger одоо хариу илгээхийг зөвшөөрөхгүй. Дахин бичсэний дараа хариулна уу.');
       }
       await messenger.sendText(c.page_id, c.psid, text);
       await store.addMessage(convId, 'staff', text, { author });
