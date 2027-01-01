@@ -1,5 +1,9 @@
 // Postgres-backed store for the Messenger bot. The handler only uses these methods,
 // so tests can swap in an in-memory store with the same shape.
+// Every AI call that costs money: the Messenger bot's and the agency agents'.
+const AI_USAGE = `(SELECT model, input_tokens, output_tokens, created_at FROM bot_messages WHERE model IS NOT NULL
+         UNION ALL SELECT model, input_tokens, output_tokens, created_at FROM agency_ai_usage) AS u`;
+
 export function createPgStore(pool) {
   const one = async (sql, args) => (await pool.query(sql, args)).rows[0];
   return {
@@ -120,7 +124,7 @@ export function createPgStore(pool) {
       const { rows } = await pool.query(
         `SELECT model, count(*)::int AS calls, coalesce(sum(input_tokens),0)::bigint AS input_tokens,
                 coalesce(sum(output_tokens),0)::bigint AS output_tokens
-         FROM bot_messages WHERE model IS NOT NULL AND created_at > $1 AND created_at <= coalesce($2, now())
+         FROM ${AI_USAGE} WHERE created_at > $1 AND created_at <= coalesce($2, now())
          GROUP BY model ORDER BY calls DESC`,
         [since, until],
       );
@@ -143,7 +147,7 @@ export function createPgStore(pool) {
       const { rows } = await pool.query(
         `SELECT to_char(date_trunc('day', created_at + make_interval(mins => $2)), 'YYYY-MM-DD') AS day, model,
                 coalesce(sum(input_tokens),0)::bigint AS input_tokens, coalesce(sum(output_tokens),0)::bigint AS output_tokens
-         FROM bot_messages WHERE model IS NOT NULL AND created_at > now() - make_interval(days => $1)
+         FROM ${AI_USAGE} WHERE created_at > now() - make_interval(days => $1)
          GROUP BY 1, 2 ORDER BY 1`,
         [days, tzOffsetMinutes],
       );

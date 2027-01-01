@@ -190,7 +190,7 @@ test('admin: office board and approval queue (owner approves, staff cannot)', as
     const q = await (await t.get('/admin/approvals', owner)).text();
     assert.ok(q.includes('Caption &lt;script&gt;') && !q.includes('Caption <script>'));
     assert.ok(q.includes('https://x.example/a.png'));
-    assert.ok(q.includes('Шүүмжлэгч: 8/10'));
+    assert.ok(q.includes('Critic: 8/10'));
 
     // 2026-12-22T20:00 in Ulaanbaatar is 12:00 UTC.
     const r = await t.post('/admin/approvals/1', { decision: 'approve', caption: 'Шинэ caption', schedule_at: '2026-12-22T20:00' }, owner);
@@ -268,7 +268,7 @@ test('postgres: drafts and office tables', { skip: !process.env.TEST_DATABASE_UR
   const { createDraftStore } = await import('../src/agency/drafts.js');
   const { createOfficeStore } = await import('../src/agency/office.js');
   try {
-    await pool.query('DROP TABLE IF EXISTS content_drafts, agency_agents, agency_log CASCADE');
+    await pool.query('DROP TABLE IF EXISTS content_drafts, agency_agents, agency_log, agency_messages, agency_studies, agency_ai_usage, agency_suggestions CASCADE');
     await migrate();
     await migrate();
     const drafts = createDraftStore(pool);
@@ -305,6 +305,28 @@ test('postgres: drafts and office tables', { skip: !process.env.TEST_DATABASE_UR
     const counts = await office.doneCounts();
     assert.equal(counts.critic.week, 1);
     assert.equal(counts.composer.month, 1);
+
+    const { createTalkStore } = await import('../src/agency/talk.js');
+    const { createStudyStore } = await import('../src/agency/study.js');
+    const { createOpsStore } = await import('../src/agency/ops.js');
+    const { createPgStore } = await import('../src/bot/store.js');
+    const talk = createTalkStore(pool);
+    await talk.add({ from: 'critic', to: 'composer', text: 'CTA-г томсго', draftId: d.id });
+    assert.deepEqual((await talk.list()).map((m) => [m.from_agent, m.to_agent, m.text, m.draft_id]), [['critic', 'composer', 'CTA-г томсго', d.id]]);
+    const studies = createStudyStore(pool);
+    const sid = await studies.start('kb');
+    assert.equal((await studies.list())[0].status, 'working');
+    await studies.finish(sid, { status: 'done', topic: 't', finding: 'f', to: 'support', model: 'm' });
+    assert.deepEqual((({ status, to_agent, finding }) => ({ status, to_agent, finding }))((await studies.list())[0]), { status: 'done', to_agent: 'support', finding: 'f' });
+    const ops = createOpsStore(pool);
+    const s1 = await ops.addSuggestion({ agent: 'kb', kind: 'improve', ref: 'improve:kb', title: 'a', body: 'b' });
+    assert.equal(await ops.withdraw(s1.id, { by: 'o' }), false, 'only an accepted one can be withdrawn');
+    assert.equal(await ops.decide(s1.id, { status: 'done', by: 'o' }), true);
+    assert.equal(await ops.withdraw(s1.id, { by: 'o' }), true);
+    await pool.query(`INSERT INTO agency_ai_usage (purpose, model, input_tokens, output_tokens) VALUES ('study:kb', 'study-model', 1000, 200)`);
+    const use = await createPgStore(pool).usageByModel(new Date(Date.now() - 60_000));
+    assert.deepEqual(use.find((u) => u.model === 'study-model'), { model: 'study-model', calls: 1, input_tokens: 1000, output_tokens: 200 }, 'agency calls count in the daily limit');
+    assert.ok((await createPgStore(pool).dailyUsage(2)).some((u) => u.model === 'study-model'));
   } finally { await pool.end(); }
 });
 
@@ -342,7 +364,7 @@ test('agency_board: desks, done counts, scheduled drafts and data: thumbnails', 
   assert.ok(b.drafts[0].thumb.length < 60_000, 'thumbnail stays small');
   assert.equal(b.drafts[1].thumb, null, 'unreadable image gives no thumbnail');
   assert.equal(b.drafts[1].page, 'entry');
-  assert.equal(b.log[0].name, 'Шүүмжлэгч');
+  assert.equal(b.log[0].name, 'Critic');
 });
 
 test('reels: a reel draft needs the voice check and publishes its video', async () => {

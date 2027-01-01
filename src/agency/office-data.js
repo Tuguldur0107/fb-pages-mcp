@@ -3,15 +3,17 @@
 // Read only. Posts and their pictures are sent to the owner alone, like the approvals page.
 import { AGENTS, AGENT_STATUSES } from './office.js';
 import { criticWarns } from './drafts.js';
+import { isImprove } from './ops.js';
+import { exchanges } from './talk.js';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
-const QUIET_AFTER = 7 * DAY; // no status for this long: the agent is shown asleep
+const QUIET_AFTER = 7 * DAY; // no status for this long: said in words on the desk
 const WORK_FRESH = 3 * HOUR; // "working" older than this is not shown as typing
 const PICTURE_KEPT = 13 * DAY; // posters are deleted from the server after 14 days
 const WEEKDAY = ['Ня', 'Да', 'Мя', 'Лх', 'Пү', 'Ба', 'Бя'];
-const SHORT = { composer: 'Постер', video: 'Бичлэг', support: 'Туслах', kb: 'Мэдлэг' };
+const READING = 3 * DAY; // a study this recent is what an idle agent is shown with
 
 export function span(ms) {
   const m = Math.max(0, Math.floor(ms / MIN));
@@ -20,17 +22,26 @@ export function span(ms) {
   return `${Math.floor(m / 1440)} хоног`;
 }
 
-/** Pose of one agent. needs = decisions of this agent that wait for the viewer. */
-export function poseOf(row, { needs = 0, now = Date.now() } = {}) {
+/**
+ * Pose of one agent. needs = decisions of this agent that wait for the viewer; study = its latest study;
+ * idea = it has an improvement to propose.
+ */
+export function poseOf(row, { needs = 0, study = null, idea = false, now = Date.now() } = {}) {
   if (needs > 0) return { pose: 'hand', word: 'Таныг хүлээж байна' };
-  if (!row) return { pose: 'sleep', word: 'Бүртгэл алга' };
-  const age = now - new Date(row.updated_at).getTime();
-  if (age > QUIET_AFTER) return { pose: 'sleep', word: `${span(age)} чимээгүй` };
-  if (row.status === 'working') return age < WORK_FRESH ? { pose: 'work', word: 'Ажиллаж байна' } : { pose: 'rest', word: `${span(age)} шинэчлээгүй` };
+  const age = row ? now - new Date(row.updated_at).getTime() : Infinity;
+  if (row?.status === 'working' && age < WORK_FRESH) return { pose: 'work', word: 'Ажиллаж байна' };
+  if (study?.status === 'working' && now - new Date(study.created_at) < 10 * MIN) return { pose: 'study', word: 'Судалж байна' };
+  if (idea) return { pose: 'idea', word: 'Санаа гаргасан' };
+  const read = study?.finished_at && study.status !== 'failed' ? now - new Date(study.finished_at).getTime() : Infinity;
+  if (read < READING && read < age) return { pose: 'study', word: `${span(read)} өмнө судалсан` };
+  if (!row) return { pose: 'rest', word: 'Ажил хүлээж байна' };
+  if (age > QUIET_AFTER) return { pose: 'rest', word: `${span(age)} ажилгүй` };
+  if (row.status === 'working') return { pose: 'rest', word: `${span(age)} шинэчлээгүй` };
   if (row.status === 'done') return { pose: 'done', word: 'Дууссан' };
   return { pose: 'rest', word: row.status === 'waiting' ? 'Хүлээж байна' : AGENT_STATUSES[row.status] || 'Сул' };
 }
 
+const asked4kb = (events) => events.filter((e) => e.kind === 'unknown');
 const hasPicture = (d) => !d.video_url && (d.image_urls || []).length > 0;
 const firstLine = (s) => String(s || '').split('\n').find((x) => x.trim())?.trim().slice(0, 90) || '';
 
@@ -47,14 +58,14 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
   const today = local(now).slice(0, 10);
   const dayStart = Date.parse(`${today}T00:00:00Z`) - tz * MIN;
 
-  const [rows, done, pending, drafts, approved, pages, suggestions, reports, events, asked, leads, recent, yesterday, spent, handed] = await Promise.all([
+  const [rows, done, pending, drafts, approved, pages, suggestions, reports, events, asked, leads, recent, yesterday, spent, handed, studies, messages, everyDraft] = await Promise.all([
     get('agents', () => agency.office.list(), []),
     get('done', () => agency.office.doneCounts?.(), {}),
     get('pending', () => agency.drafts.countPending(), 0),
     owner ? get('posts', () => agency.drafts.list({ status: 'pending', limit: 30 }), []) : [],
     get('wall', () => agency.drafts.list({ status: 'published', limit: 50 }), []),
     get('pages', () => listPages(), []),
-    get('proposals', () => agency.ops?.listSuggestions({ status: 'pending', limit: 50 }), []),
+    get('proposals', () => agency.ops?.listSuggestions({ status: 'pending', limit: 100 }), []),
     get('results', () => agency.ops?.latestReports({ agent: 'analyst', limit: 1 }), []),
     get('questions', () => store.listEvents({ kinds: ['unknown'], resolved: false, limit: 100 }), []),
     get('waiting', () => store.handoffAnswers?.(new Date(now - 7 * DAY)), []),
@@ -63,6 +74,9 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
     get('yesterday', () => store.stats(new Date(dayStart - DAY), new Date(dayStart)), {}),
     get('budget', () => spentToday(), 0),
     get('waiting', () => store.listEvents({ kinds: ['handoff', 'cap'], resolved: false, limit: 300 }), null),
+    get('studies', () => agency.studyStore?.list({ days: 30 }), []),
+    get('talk', () => agency.talk?.list({ days: 7 }), []),
+    get('talk', () => agency.drafts.list({ limit: 100 }), []),
   ]);
   const pageName = new Map(pages.map((p) => [p.id, p.name]));
   const scheduled = (await Promise.all(pages.map((p) => get('scheduled', async () => (await agency.scheduled?.(p.id) || []).map((s) => ({ ...s, page_id: p.id })), [])))).flat();
@@ -103,10 +117,14 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
   const talking = recent.filter((c) => c.status === 'bot' && now - new Date(c.updated_at) < HOUR).length;
 
   // ---------- Proposals of the sales and knowledge agents
-  const mine = (key) => suggestions.filter((s) => s.agent === key).map((s) => ({ id: s.id, title: s.title, body: s.body, lead: !!s.ref?.startsWith('lead:') }));
+  const mine = (key) => suggestions.filter((s) => s.agent === key && !isImprove(s)).map((s) => ({ id: s.id, title: s.title, body: s.body, lead: !!s.ref?.startsWith('lead:') }));
   const proposals = { sales: mine('sales'), kb: mine('kb') };
 
   // ---------- Agents
+  // Studies and improvements quote posts, so their text is the owner's, like the posts. Everyone sees that they exist.
+  const studyOf = new Map();
+  for (const s of studies) if (!studyOf.has(s.agent)) studyOf.set(s.agent, s);
+  const ideaOf = new Map(suggestions.filter(isImprove).map((s) => [s.agent, s]));
   const by = new Map(rows.map((x) => [x.agent, x]));
   const needs = { manager: owner ? pending : 0, sales: proposals.sales.length, kb: proposals.kb.length || events.length };
   const lines = {
@@ -116,15 +134,31 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
   };
   const agents = AGENTS.map((a) => {
     const row = by.get(a.key);
-    let p = poseOf(row, { needs: needs[a.key] || 0, now });
-    if (a.key === 'support' && !row) p = talking ? { pose: 'work', word: 'Ажиллаж байна' } : { pose: 'rest', word: 'Чат чимээгүй' };
+    const study = studyOf.get(a.key) || null; const idea = ideaOf.get(a.key) || null;
+    let p = poseOf(row, { needs: needs[a.key] || 0, study, idea: !!idea, now });
+    if (a.key === 'support' && !row && (talking || p.pose === 'rest')) p = talking ? { pose: 'work', word: 'Ажиллаж байна' } : { pose: 'rest', word: 'Чат чимээгүй' };
     return {
-      key: a.key, name: SHORT[a.key] || a.name, full: a.name, role: a.role, ...p, needs: needs[a.key] || 0,
+      key: a.key, name: a.name, role: a.role, ...p, needs: needs[a.key] || 0,
       line: lines[a.key] || row?.task || (a.key === 'support' ? 'Messenger чат, комментод хариулна' : ''), note: row?.note || '',
       progress: p.pose === 'work' && Number.isFinite(row?.progress) ? Math.max(0, Math.min(100, row.progress)) : null,
+      study: study && study.status !== 'failed' ? { ago: span(now - new Date(study.finished_at || study.created_at)), done: study.status === 'done', ...(owner ? { topic: study.topic || '', finding: study.finding || '' } : {}) } : null,
+      idea: idea && owner ? { id: idea.id, title: idea.title, body: idea.body } : null,
       ago: row ? span(now - new Date(row.updated_at)) : '', week: done[a.key]?.week || 0,
     };
   });
+
+  // ---------- What they told each other in the last seven days. Staff see who talked, not the words about posts.
+  const open4all = (x) => x.from === 'support' || x.from === 'sales';
+  const byId = new Map(everyDraft.map((d) => [d.id, d]));
+  const talk = exchanges({ drafts: everyDraft, leads, events: asked4kb(events), reports, suggestions, studies, messages, now, stamp: (x) => local(x).slice(5, 16).replace('-', '/').replace('T', ' ') })
+    .map((x) => {
+      const d = byId.get(x.draft_id); const at = new Date(x.at + tz * MIN);
+      return {
+        key: owner ? x.key : `${x.from}-${x.to}-${x.at}`, from: x.from, to: x.to, when: `${WEEKDAY[at.getUTCDay()]} ${at.toISOString().slice(11, 16)}`,
+        text: owner || open4all(x) ? x.text : '', reply: owner ? x.reply || '' : '',
+        ...(owner && d ? { id: d.id, pic: hasPicture(d) && now - new Date(d.created_at) < PICTURE_KEPT, reel: !!d.video_url } : {}),
+      };
+    });
 
   // ---------- Posts that wait for the owner, the nearest first
   const posts = drafts.map((d) => ({
@@ -145,8 +179,8 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
   } : null;
 
   return {
-    owner, clock: now + tz * MIN, hour: Number(local(now).slice(11, 13)), failed: [...new Set(failed)],
-    hands: agents.filter((a) => a.pose === 'hand').length, agents, pending, posts, wall,
+    owner, study: owner && !!agency.study, clock: now + tz * MIN, hour: Number(local(now).slice(11, 13)), failed: [...new Set(failed)],
+    hands: agents.filter((a) => a.pose === 'hand').length, ideas: agents.filter((a) => a.pose === 'idea').length, agents, talk, pending, posts, wall,
     waiting: waiting.slice(0, 12), talking, proposals, questions: events.slice(0, 20).map((e) => String(e.question || '').slice(0, 200)),
     budget: dailyCostUsd > 0 ? Math.max(0, Math.round(100 - (spent / dailyCostUsd) * 100)) : null,
     results,

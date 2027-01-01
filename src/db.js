@@ -200,6 +200,38 @@ export async function migrate() {
       text          TEXT NOT NULL,
       created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    -- What agents tell each other (src/agency/talk.js), and what they look into when idle (src/agency/study.js).
+    CREATE TABLE IF NOT EXISTS agency_messages (
+      id          BIGSERIAL PRIMARY KEY,
+      from_agent  TEXT NOT NULL,
+      to_agent    TEXT NOT NULL,
+      text        TEXT NOT NULL,
+      draft_id    BIGINT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS agency_messages_created_idx ON agency_messages (created_at);
+    CREATE TABLE IF NOT EXISTS agency_studies (
+      id           BIGSERIAL PRIMARY KEY,
+      agent        TEXT NOT NULL,
+      status       TEXT NOT NULL DEFAULT 'working', -- working | done | thin (too few records) | failed
+      topic        TEXT,
+      finding      TEXT,
+      to_agent     TEXT,
+      model        TEXT,
+      error        TEXT,
+      created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+      finished_at  TIMESTAMPTZ
+    );
+    -- AI calls of the agency agents. Counted with the Messenger bot's in the daily limit and the cost charts.
+    CREATE TABLE IF NOT EXISTS agency_ai_usage (
+      id             BIGSERIAL PRIMARY KEY,
+      purpose        TEXT NOT NULL,
+      model          TEXT NOT NULL,
+      input_tokens   INT NOT NULL DEFAULT 0,
+      output_tokens  INT NOT NULL DEFAULT 0,
+      created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS agency_ai_usage_created_idx ON agency_ai_usage (created_at);
     CREATE TABLE IF NOT EXISTS bot_assets (
       key            TEXT PRIMARY KEY,             -- page_id:file:sha1 -> reusable Messenger attachment_id
       attachment_id  TEXT NOT NULL,

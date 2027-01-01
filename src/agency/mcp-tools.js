@@ -11,7 +11,8 @@ import path from 'node:path';
 import { BRAND_KITS, brandKitForPage, PRODUCTS, PRODUCT_DIR } from './brandkit.js';
 import { DRAFT_STATUSES } from './drafts.js';
 import { AGENT_KEYS, AGENT_STATUSES } from './office.js';
-import { approvals, draftStore, officeStore, savePoster, opsStore, opsAgents } from './index.js';
+import { isImprove } from './ops.js';
+import { approvals, draftStore, officeStore, savePoster, opsStore, opsAgents, talkStore, studyStore } from './index.js';
 import { buildBoard, draftDetail, mediaReader } from './board.js';
 import { videoFrames, previewVideo } from '../media.js';
 import { createAutolog } from './autolog.js';
@@ -164,21 +165,43 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
     return { ok: true, board: `${config.baseUrl}/admin/office` };
   }));
 
+  server.registerTool('agent_message', {
+    title: 'What one agent tells another',
+    description: `Records what one agent actually passes to the next one: the strategist's brief to the copywriter, the critic's corrections to the poster artist, and so on. It is shown on /admin/office (the agent walks over and says it) and kept 90 days. Call it at every hand-over with the real content in one or two Mongolian sentences; never invent a conversation. Submitting a draft already records the idea and the critic's review. Agents: ${AGENT_KEYS.join(', ')}.`,
+    inputSchema: {
+      from: z.enum(AGENT_KEYS),
+      to: z.enum(AGENT_KEYS),
+      text: z.string().min(1).max(300).describe('In Mongolian. No phone numbers, customer names or secrets.'),
+      draft_id: z.number().int().optional(),
+    },
+    annotations: { destructiveHint: false },
+  }, wrap(async (a) => {
+    if (a.from === a.to) throw new Error('from and to must be different agents');
+    await talkStore.add({ from: a.from, to: a.to, text: a.text, draftId: a.draft_id ?? null });
+    return { ok: true };
+  }));
+
   server.registerTool('agency_insights', {
     title: 'What the ops agents found',
-    description: 'Read-only: the analyst\'s latest weekly report (what worked on each page; posts before the Meta app went Live are not counted), open proposals from sales (lead follow-ups) and kb (knowledge additions), and the manager\'s last morning report. The strategist reads this before planning a week. Changes nothing.',
+    description: 'Read-only: the analyst\'s latest weekly report (what worked on each page; posts before the Meta app went Live are not counted), open proposals from sales (lead follow-ups) and kb (knowledge additions), the manager\'s last morning report, what agents found while idle, what they told each other in the last 7 days, and working changes the owner accepted (accepted_improvements: follow them). Read it before planning a week. Changes nothing.',
     inputSchema: {},
     annotations: { readOnlyHint: true },
   }, wrap(async () => {
-    const [analyst, manager, proposals] = await Promise.all([
+    const [analyst, manager, proposals, accepted, found, talk] = await Promise.all([
       opsStore.latestReports({ agent: 'analyst', limit: 2 }),
       officeStore.log(5, 'manager'),
       opsStore.listSuggestions({ status: 'pending', limit: 30 }),
+      opsStore.listSuggestions({ status: 'done', limit: 100 }),
+      studyStore.list({ days: 14 }),
+      talkStore.list({ days: 7 }),
     ]);
     return {
       analyst: analyst.map((r) => ({ at: r.created_at, period: [r.period_start, r.period_end], text: r.text, pages: r.data?.pages })),
       proposals: proposals.map((x) => ({ id: x.id, agent: x.agent, kind: x.kind, title: x.title, body: x.body, at: x.created_at })),
       manager: manager.map((m) => ({ at: m.created_at, status: m.status, task: m.task })),
+      accepted_improvements: accepted.filter(isImprove).map((x) => ({ agent: x.agent, change: x.title, why: x.body })),
+      studies: found.filter((x) => x.status === 'done').map((x) => ({ agent: x.agent, for: x.to_agent, topic: x.topic, finding: x.finding, at: x.finished_at })),
+      messages: talk.map((m) => ({ from: m.from_agent, to: m.to_agent, text: m.text, draft_id: m.draft_id, at: m.created_at })),
       board: `${config.baseUrl}/admin/office`,
     };
   }));

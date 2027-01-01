@@ -17,7 +17,7 @@ import { esc, fmtTime, ago, icon, layout, bare, flash, empty, kpi, avatar, barCh
 import { hashPassword, verifyPassword, passwordProblem, createLoginLimiter } from './admin/auth.js';
 import { AGENTS, AGENT_STATUSES, LOG_DAYS, ACTIVE_PHASE } from './agency/office.js';
 import { DRAFT_STATUSES, criticWarns } from './agency/drafts.js';
-import { questionRef } from './agency/ops.js';
+import { questionRef, isImprove } from './agency/ops.js';
 import { buildOffice } from './agency/office-data.js';
 import { scene, handsLine } from './admin/office/office-scene.js';
 
@@ -787,7 +787,7 @@ export function createAdminRouter(deps) {
   // ---------- Audit log (owner only) ----------
   const ACTION_LABEL = {
     login: 'Нэвтэрсэн', logout: 'Гарсан', reply: 'Хариу бичсэн', pause: 'Ботыг зогсоосон', resume: 'Ботыг үргэлжлүүлсэн', delete_customer_data: 'Харилцагчийн өгөгдөл устгасан',
-    lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', reopen_question: 'Асуултыг шийдээгүй болгосон', suggestion_done: 'Агентын санал хийсэн', suggestion_dismissed: 'Агентын санал хэрэггүй гэсэн', ops_run: 'Агент ажиллуулсан', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
+    lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', reopen_question: 'Асуултыг шийдээгүй болгосон', suggestion_done: 'Агентын санал хийсэн', suggestion_dismissed: 'Агентын санал хэрэггүй гэсэн', ops_run: 'Агент ажиллуулсан', agent_study: 'Агентаар судлуулсан', improve_done: 'Агентын сайжруулалтыг зөвшөөрсөн', improve_dismissed: 'Агентын сайжруулалтыг хаасан', improve_withdrawn: 'Сайжруулалтыг мөрдөхөө больсон', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
     take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', app_feed_subscribe: 'Meta аппад коммент холбосон', file_upload: 'Файл оруулсан', draft_approve: 'Пост баталсан', draft_reject: 'Пост татгалзсан', file_delete: 'Файл устгасан', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
     fb_request: 'Facebook-ээр нэвтрэх хүсэлт илгээсэн', user_approve: 'Нэвтрэх хүсэлт баталсан', user_reject: 'Нэвтрэх хүсэлт татгалзсан',
   };
@@ -853,7 +853,7 @@ export function createAdminRouter(deps) {
     if (!agency) return page(res, 'Агентлаг', `<div class="card">${empty(icon.office, 'Агентлаг тохируулаагүй байна')}</div>`, { active: 'office' });
     if (req.query.view === 'list') return officeList(req, res, next);
     const d = await officeData(req);
-    return page(res, 'Оффис', `<link rel="stylesheet" href="/admin/assets/office.css"><div class="of"><div class="of-grid" id="of-scene">${scene(d)}</div></div>
+    return page(res, 'Оффис', `<link rel="stylesheet" href="/admin/assets/office.css"><div class="of"><div class="of-grid" id="of-scene">${scene(d)}</div><div class="of-layer" id="of-layer" aria-hidden="true"></div></div>
       <div class="row" style="margin-top:14px"><button type="button" class="sec" id="of-still" aria-pressed="false">Хөдөлгөөн зогсоох</button><a class="btn sec" href="/admin/office?view=list">Жагсаалтаар харах</a></div>
       <div class="of-toast" id="of-toast" role="status"></div>
       <dialog class="of-dlg" id="of-dlg" aria-labelledby="of-h"><button type="button" class="of-x" data-a="close" aria-label="Хаах">×</button><div class="of-sheet" id="of-box"></div></dialog>
@@ -885,7 +885,7 @@ export function createAdminRouter(deps) {
         <div class="muted">${v ? `${esc(rel(v.updated_at))}${draftLink(v.draft_id)}` : '&nbsp;'}</div>
         <a class="muted" href="/admin/office/${esc(a.key)}">${d?.week ? `7 хоногт ${esc(d.week)} ажил дууссан` : 'Хийсэн ажил'} →</a></article>`;
     }).join('');
-    const kpis = `<div class="kpis k4">${kpi('Ажиллаж байна', count.working)}${kpi('Хүлээгдэж байна', count.waiting)}${kpi('Дууссан', count.done)}${kpi('Таны зөвшөөрөл хүлээж буй пост', pending, { href: '/admin/approvals' })}</div>${proposals ? `<div class="flash ok">Агентуудын ${esc(proposals)} санал шийдвэр хүлээж байна: <a href="/admin/office/sales">Борлуулалт</a>, <a href="/admin/office/kb">Мэдлэгийн сан</a></div>` : ''}`;
+    const kpis = `<div class="kpis k4">${kpi('Ажиллаж байна', count.working)}${kpi('Хүлээгдэж байна', count.waiting)}${kpi('Дууссан', count.done)}${kpi('Таны зөвшөөрөл хүлээж буй пост', pending, { href: '/admin/approvals' })}</div>${proposals ? `<div class="flash ok">Агентуудын ${esc(proposals)} санал шийдвэр хүлээж байна: <a href="/admin/office/sales">Sales</a>, <a href="/admin/office/kb">Librarian</a></div>` : ''}`;
     const timeline = logRows.length ? `<div class="tbl rows"><table>${logRows.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td><a href="/admin/office/${esc(x.agent)}"><b>${esc(agentName.get(x.agent) || x.agent)}</b></a></td><td>${esc(AGENT_STATUSES[x.status] || x.status)}${x.task ? `. ${esc(x.task)}` : ''}</td></tr>`).join('')}</table></div>` : empty(icon.check, 'Одоогоор өөрчлөлт алга');
     await page(res, 'Агентлагийн оффис', `<div class="stack">${kpis}<div class="office">${desks}</div>
       <div class="card"><h3 style="margin:0 0 10px">Сүүлийн өөрчлөлтүүд</h3>${timeline}</div>
@@ -915,7 +915,7 @@ export function createAdminRouter(deps) {
     const list = items.length ? `<div class="tbl rows"><table><tr><th>Хэзээ</th><th>Төлөв</th><th>Ажил</th></tr>${items.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td>${agentPill(x.status)}</td>
       <td>${esc(x.task || '')}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}${x.draft_id ? `<div class="muted">${draftLink(x.draft_id).slice(3)}</div>` : ''}</td></tr>`).join('')}</table></div>`
       : empty(icon.check, all ? 'Одоогоор өөрчлөлт алга' : 'Одоогоор дууссан ажил алга');
-    const ops = await opsSection(req, a.key);
+    const ops = `${await opsSection(req, a.key)}${await improveSection(req, a.key)}`;
     await page(res, a.name, `<div class="stack"><a class="muted" href="/admin/office">← Агентлаг</a>${flash(req.query)}<div class="office">${now}</div>${ops}${kpis}${tabs}
       <div class="card">${list}</div><p class="muted">Сүүлийн ${LOG_DAYS} хоногийн түүх.</p></div>`, { active: 'office', sub: 'Одоо юу хийж байна, юу хийсэн' });
   }));
@@ -930,7 +930,7 @@ export function createAdminRouter(deps) {
   async function opsSection(req, key) {
     if (!agency.ops || !OPS_AGENTS.includes(key)) return '';
     const [items, reports] = await Promise.all([
-      agency.ops.listSuggestions({ agent: key, status: 'pending', limit: 30 }),
+      agency.ops.listSuggestions({ agent: key, status: 'pending', limit: 30 }).then((r) => r.filter((x) => !isImprove(x))),
       agency.ops.latestReports({ agent: key, limit: 1 }),
     ]);
     const run = agency.runOps && req.user?.role === 'owner' ? `<form method="post" action="/admin/office/${esc(key)}/run" style="margin:0"><button class="btn">Одоо ажиллуулах</button></form>` : '';
@@ -946,16 +946,55 @@ export function createAdminRouter(deps) {
       ${SUGGESTION_HINT[key] ? `<p class="muted">${esc(SUGGESTION_HINT[key])}</p>` : ''}${list}</div>${rep}`;
   }
 
+  // What the agent looked into while idle and how it wants to work better. The owner's: it quotes posts, and an
+  // accepted change goes into the agent's instructions.
+  async function improveSection(req, key) {
+    if (!agency.ops || !agency.studyStore || req.user?.role !== 'owner') return '';
+    const [open, accepted, studies] = await Promise.all([
+      agency.ops.listSuggestions({ agent: key, status: 'pending', limit: 30 }), agency.ops.listSuggestions({ agent: key, status: 'done', limit: 50 }), agency.studyStore.list({ days: 90, limit: 200 }),
+    ]);
+    const form = (id, status, label, sec) => `<form method="post" action="/admin/office/suggestions/${esc(id)}" style="margin:0"><input type="hidden" name="status" value="${status}"><button class="btn${sec ? ' sec' : ''}">${label}</button></form>`;
+    const ideas = open.filter(isImprove).map((x) => `<div class="card" style="margin:8px 0"><b>${esc(x.title)}</b><div style="margin:6px 0">${esc(x.body)}</div><div class="row">${form(x.id, 'done', 'Зөвшөөрөх')}${form(x.id, 'dismissed', 'Хэрэггүй', true)}</div></div>`).join('');
+    const rules = accepted.filter(isImprove).slice(0, 5).map((x) => `<div class="row" style="margin:8px 0"><span class="grow">${esc(x.title)}</span>${form(x.id, 'withdrawn', 'Болих', true)}</div>`).join('');
+    const mine = studies.filter((s) => s.agent === key && s.finding).slice(0, 5).map((s) => `<li style="margin:8px 0"><span class="muted">${esc(t(s.finished_at || s.created_at))}</span> <b>${esc(s.topic || '')}</b><br>${esc(s.finding)}</li>`).join('');
+    const run = agency.study ? `<form method="post" action="/admin/office/${esc(key)}/study" style="margin:0 0 0 auto"><button class="btn sec">Одоо судлуулах</button></form>` : '';
+    return `<div class="card"><div class="row"><h3 style="margin:0">Ажлаа сайжруулах нь</h3>${run}</div>
+      <p class="muted">Ажилгүй цагаараа өөрийн үр дүнг судалж, өөрчлөлт санал болгоно. Зөвшөөрсөн нь${key === 'support' ? ' ботын зааварт оруулах ажил болж тэмдэглэгдэнэ.' : ' дараагийн ажлаасаа эхлэн мөрдөх дүрэм болно.'}</p>
+      ${ideas || '<p>Шинэ санал алга.</p>'}${rules ? `<h3 style="margin:14px 0 4px">Мөрдөж байгаа</h3>${rules}` : ''}${mine ? `<h3 style="margin:14px 0 4px">Судалгаанууд</h3><ul style="padding-left:18px;margin:0">${mine}</ul>` : ''}</div>`;
+  }
+  r.post('/admin/office/:agent/study', wrap(async (req, res) => {
+    const key = req.params.agent; const url = `/admin/office/${key}`;
+    if (!agency?.study || !AGENTS.some((a) => a.key === key)) return res.status(400).send('Bad request');
+    if (req.user?.role !== 'owner') return answer(req, res, url, 'err', 'Зөвхөн эзэмшигч судлуулна.');
+    if ((await agency.studyStore.list({ days: 1 })).some((s) => s.agent === key && Date.now() - new Date(s.created_at) < 2 * 60_000)) return answer(req, res, url, 'err', 'Сая л судалсан. Хэдэн минутын дараа дахин оролдоно уу.');
+    await log(req, 'agent_study', key);
+    try {
+      const x = await agency.study(key);
+      const ok = x.status === 'done';
+      return answer(req, res, url, ok ? 'ok' : 'err', ok ? (x.proposal ? 'Судалж дуусаад нэг санал гаргалаа.' : 'Судалж дууслаа. Өөрчлөх санал гараагүй.') : x.status === 'off' ? 'AI холбогдоогүй байна.' : 'Судлах бүртгэл хараахан цөөн байна.');
+    } catch (e) { return answer(req, res, url, 'err', `Судалгаа амжилтгүй: ${e.message.slice(0, 150)}`); }
+  }));
+
   r.post('/admin/office/suggestions/:id', wrap(async (req, res) => {
     const id = Number(req.params.id);
     const st = String(req.body.status || '');
-    if (!agency?.ops || !Number.isInteger(id) || id <= 0 || !['done', 'dismissed'].includes(st)) return res.status(400).send('Bad request');
+    if (!agency?.ops || !Number.isInteger(id) || id <= 0 || !['done', 'dismissed', 'withdrawn'].includes(st)) return res.status(400).send('Bad request');
+    // A change to how an agent works is the owner's decision; lead and knowledge proposals stay open to staff.
+    const open = await agency.ops.listSuggestions({ status: 'pending', limit: 200 });
+    const own = st === 'withdrawn' || open.some((x) => x.id === id && isImprove(x));
+    const home = req.get('referer')?.includes('/admin/office/') ? new URL(req.get('referer')).pathname : '/admin/office?view=list';
+    if (own && req.user?.role !== 'owner') return answer(req, res, home, 'err', 'Энэ саналыг зөвхөн эзэмшигч шийднэ.');
+    if (own) {
+      const ok = st === 'withdrawn' ? await agency.ops.withdraw(id, { by: req.user?.name || '?' }) : await agency.ops.decide(id, { status: st, by: req.user?.name || '?' });
+      if (ok) await log(req, `improve_${st}`, id);
+      return answer(req, res, home, ok ? 'ok' : 'err', !ok ? 'Аль хэдийн шийдэгдсэн байна.' : st === 'done' ? 'Зөвшөөрлөө. Дараагийн ажлаасаа мөрдөнө.' : st === 'withdrawn' ? 'Мөрдөхөө больсон.' : 'Саналыг хаалаа.');
+    }
     const p = st === 'done' ? (await agency.ops.listSuggestions({ agent: 'kb', status: 'pending', limit: 100 })).find((x) => x.id === id) : null;
     const ok = await agency.ops.decide(id, { status: st, by: req.user?.name || '?' });
     // Knowledge added: the questions that asked for it are resolved with it.
     if (ok && p?.ref) for (const e of await store.listEvents({ kinds: ['unknown', 'handoff'], resolved: false, limit: 500 })) if (questionRef(e.brand, e.question || e.detail) === p.ref) await store.resolveEvent(e.id);
     await log(req, `suggestion_${st}`, id);
-    answer(req, res, req.get('referer')?.includes('/admin/office/') ? new URL(req.get('referer')).pathname : '/admin/office?view=list', ok ? 'ok' : 'err', ok ? 'Тэмдэглэлээ' : 'Аль хэдийн шийдэгдсэн байна');
+    answer(req, res, home, ok ? 'ok' : 'err', ok ? 'Тэмдэглэлээ' : 'Аль хэдийн шийдэгдсэн байна');
   }));
 
   r.post('/admin/office/:agent/run', wrap(async (req, res) => {
@@ -985,7 +1024,7 @@ export function createAdminRouter(deps) {
     // An approved post that Meta holds for a later time reads "Товлогдсон", not "Нийтэлсэн".
     const draftLabel = (d) => (d.status === 'published' && d.result?.scheduled && d.schedule_at && new Date(d.schedule_at) > new Date()
       ? `Товлогдсон · ${t(d.schedule_at)}` : d.status === 'published' ? 'Нийтэлсэн' : DRAFT_STATUSES[d.status] || d.status);
-    const criticLine = (c) => (c ? `Шүүмжлэгч: ${esc(c.score)}/10${c.notes ? ` · ${esc(c.notes)}` : ''}` : '');
+    const criticLine = (c) => (c ? `Critic: ${esc(c.score)}/10${c.notes ? ` · ${esc(c.notes)}` : ''}` : '');
     // A post can join a bulk approval only with a time far enough ahead: a bulk press never publishes at once.
     const canPick = (d) => d.status === 'pending' && d.schedule_at && new Date(d.schedule_at) - Date.now() > 11 * 60_000;
     const pickLine = (d) => (d.status !== 'pending' ? '' : canPick(d)
