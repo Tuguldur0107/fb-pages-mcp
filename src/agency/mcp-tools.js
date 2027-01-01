@@ -11,7 +11,7 @@ import path from 'node:path';
 import { BRAND_KITS, brandKitForPage, PRODUCTS, PRODUCT_DIR } from './brandkit.js';
 import { DRAFT_STATUSES } from './drafts.js';
 import { AGENT_KEYS, AGENT_STATUSES } from './office.js';
-import { approvals, draftStore, officeStore, savePoster } from './index.js';
+import { approvals, draftStore, officeStore, savePoster, autolog } from './index.js';
 import { buildBoard, draftDetail, mediaReader } from './board.js';
 import { videoFrames, previewVideo } from '../media.js';
 
@@ -84,6 +84,7 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
       pageId: p.id, pageName: p.name, brand: brandKitForPage(p.id)?.key, caption: a.caption, imageUrls: a.image_urls || [], videoUrl: a.video_url || null,
       scheduleAt, scheduleAtLabel: scheduleAt ? fmtLocal(scheduleAt) : '', idea: a.idea, critic: a.critic, createdBy: 'Контент студи',
     });
+    await autolog.submitted(d, { reel: !!a.video_url });
     return { draft_id: d.id, status: d.status, page: p.name, review_at: `${config.baseUrl}/admin/approvals`, note: 'Waiting for the owner\'s approval. Not published.' };
   }));
 

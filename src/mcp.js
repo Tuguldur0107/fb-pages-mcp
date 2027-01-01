@@ -16,7 +16,7 @@ import { parseTime, fmtLocal } from './time.js';
 import { config } from './config.js';
 import { registerBotTools } from './bot/mcp-tools.js';
 import { registerAgencyTools } from './agency/mcp-tools.js';
-import { draftStore } from './agency/index.js';
+import { draftStore, autolog } from './agency/index.js';
 
 const ok = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 const fail = (e) => ({ isError: true, content: [{ type: 'text', text: `Error: ${e.message}` }] });
@@ -173,7 +173,9 @@ export function buildMcpServer() {
         await fs.writeFile(file, await renderSubtitle(sub.text));
         subOverlays.push({ imagePath: file, position: 'bottom-center', start: sub.start, end: sub.end, margin: a.subtitle_bottom ?? 320 });
       }
-      return await composeVideo({
+      const clipCount = a.clips?.length || a.video_urls?.length || 1;
+      await autolog.composeStarted(clipCount);
+      const out = await composeVideo({
         videoUrl: a.video_url, videoUrls: a.clips ? a.clips : a.video_urls, voiceUrl: a.voice_url, musicUrl: a.music_url,
         originalVolume: a.original_volume ?? 0, musicVolume: a.music_volume ?? 0.15,
         fit9x16: a.fit_9x16 ?? true, endWithVoice: a.end_with_voice ?? false,
@@ -181,7 +183,9 @@ export function buildMcpServer() {
         overlays: [...(a.overlays || []).map((o) => ({
           imageUrl: o.image_url, position: o.position, width: o.width, start: o.start, end: o.end, margin: o.margin,
         })), ...subOverlays],
-      });
+      }).catch(async (e) => { await autolog.composeFailed(e.message); throw e; });
+      await autolog.composeDone(out.url);
+      return out;
     } finally {
       if (dir) await fs.rm(dir, { recursive: true, force: true });
     }
