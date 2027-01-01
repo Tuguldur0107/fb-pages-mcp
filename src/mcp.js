@@ -16,7 +16,8 @@ import { parseTime, fmtLocal } from './time.js';
 import { config } from './config.js';
 import { registerBotTools } from './bot/mcp-tools.js';
 import { registerAgencyTools } from './agency/mcp-tools.js';
-import { draftStore, autolog } from './agency/index.js';
+import { draftStore, officeStore } from './agency/index.js';
+import { createAutolog } from './agency/autolog.js';
 
 const ok = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 const fail = (e) => ({ isError: true, content: [{ type: 'text', text: `Error: ${e.message}` }] });
@@ -173,6 +174,7 @@ export function buildMcpServer() {
         await fs.writeFile(file, await renderSubtitle(sub.text));
         subOverlays.push({ imagePath: file, position: 'bottom-center', start: sub.start, end: sub.end, margin: a.subtitle_bottom ?? 320 });
       }
+      const autolog = createAutolog(officeStore);
       const clipCount = a.clips?.length || a.video_urls?.length || 1;
       await autolog.composeStarted(clipCount);
       const out = await composeVideo({

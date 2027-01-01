@@ -9,7 +9,6 @@ import { publicUrl } from '../media.js';
 import { botNotify } from '../bot/index.js';
 import { createDraftStore, createApprovals } from './drafts.js';
 import { createOfficeStore } from './office.js';
-import { createAutolog } from './autolog.js';
 
 export const draftStore = createDraftStore(pool);
 export const approvals = createApprovals({
@@ -30,4 +29,3 @@ export async function savePoster(buf) {
 }
 
 export const officeStore = createOfficeStore(pool);
-export const autolog = createAutolog(officeStore);

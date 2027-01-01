@@ -11,11 +11,13 @@ import path from 'node:path';
 import { BRAND_KITS, brandKitForPage, PRODUCTS, PRODUCT_DIR } from './brandkit.js';
 import { DRAFT_STATUSES } from './drafts.js';
 import { AGENT_KEYS, AGENT_STATUSES } from './office.js';
-import { approvals, draftStore, officeStore, savePoster, autolog } from './index.js';
+import { approvals, draftStore, officeStore, savePoster } from './index.js';
 import { buildBoard, draftDetail, mediaReader } from './board.js';
 import { videoFrames, previewVideo } from '../media.js';
+import { createAutolog } from './autolog.js';
 
 export function registerAgencyTools(server, { wrap, resolvePages }) {
+  const autolog = createAutolog(officeStore);
   server.registerTool('agency_playbook', {
     title: 'Content studio playbook',
     description: 'The poster team\'s roles (Санаачлагч, Копирайтер, Дизайнер, Постер эвлүүлэгч, Шүүмжлэгч), pipeline, hard rules, brand kits and the critic checklist. Read it before planning or making any Chipmo or Entry post.',
