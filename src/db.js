@@ -177,6 +177,29 @@ export async function migrate() {
     ALTER TABLE agency_log ADD COLUMN IF NOT EXISTS note TEXT;
     ALTER TABLE agency_log ADD COLUMN IF NOT EXISTS draft_id BIGINT;
     CREATE INDEX IF NOT EXISTS agency_log_agent_idx ON agency_log (agent, id DESC);
+    -- Operations agents (src/agency/ops.js): proposals for a person to act on, and their periodic reports.
+    CREATE TABLE IF NOT EXISTS agency_suggestions (
+      id          BIGSERIAL PRIMARY KEY,
+      agent       TEXT NOT NULL,                   -- sales | kb | analyst | manager
+      kind        TEXT NOT NULL,                   -- follow_up | kb_edit | ...
+      ref         TEXT,                            -- what it is about, e.g. lead:12
+      title       TEXT NOT NULL,
+      body        TEXT NOT NULL,
+      status      TEXT NOT NULL DEFAULT 'pending', -- pending | done | dismissed
+      decided_by  TEXT,
+      decided_at  TIMESTAMPTZ,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS agency_suggestions_status_idx ON agency_suggestions (status, agent, id DESC);
+    CREATE TABLE IF NOT EXISTS agency_reports (
+      id            BIGSERIAL PRIMARY KEY,
+      agent         TEXT NOT NULL,
+      period_start  TIMESTAMPTZ,
+      period_end    TIMESTAMPTZ,
+      data          JSONB,
+      text          TEXT NOT NULL,
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
     CREATE TABLE IF NOT EXISTS bot_assets (
       key            TEXT PRIMARY KEY,             -- page_id:file:sha1 -> reusable Messenger attachment_id
       attachment_id  TEXT NOT NULL,

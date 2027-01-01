@@ -10,7 +10,7 @@ import { signState, verifyState, safeEqual } from './crypto.js';
 import { exchangeCode, longLivedUserToken, fetchUserPages, fetchMe, appSubscriptions, subscribeAppPage } from './graph.js';
 import { mountBot, botStore, botMessenger, botActions, botSettings, botNotify } from './bot/index.js';
 import { createAdminRouter } from './admin.js';
-import { approvals, draftStore, officeStore } from './agency/index.js';
+import { approvals, draftStore, officeStore, opsStore, opsAgents, startOpsAgents } from './agency/index.js';
 import { mountLegal } from './legal.js';
 
 const app = express();
@@ -106,11 +106,12 @@ async function main() {
   await ensureMediaDir();
   startScheduler();
   mountBot(app);
+  startOpsAgents();
   app.use(createAdminRouter({
     secret: config.mcpSecret,
     sessionKey: Buffer.from(config.tokenEncKey, 'hex'),
     store: botStore, messenger: botMessenger, actions: botActions, settings: botSettings, notify: botNotify, listPages,
-    agency: { approvals, drafts: draftStore, office: officeStore },
+    agency: { approvals, drafts: draftStore, office: officeStore, ops: opsStore, runOps: opsAgents.run },
     appId: config.fbAppId,
     publicBase: config.baseUrl,
     // The app's own Page-object webhook fields. "Хадгалах" with comments on adds "feed" here too.

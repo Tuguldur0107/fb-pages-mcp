@@ -11,7 +11,7 @@ import path from 'node:path';
 import { BRAND_KITS, brandKitForPage, PRODUCTS, PRODUCT_DIR } from './brandkit.js';
 import { DRAFT_STATUSES } from './drafts.js';
 import { AGENT_KEYS, AGENT_STATUSES } from './office.js';
-import { approvals, draftStore, officeStore, savePoster } from './index.js';
+import { approvals, draftStore, officeStore, savePoster, opsStore, opsAgents } from './index.js';
 import { buildBoard, draftDetail, mediaReader } from './board.js';
 import { videoFrames, previewVideo } from '../media.js';
 
@@ -160,4 +160,30 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
     await officeStore.setStatus(a.agent, { status: a.status, task: a.task || null, note: a.note || null, progress: a.progress ?? null, draftId: a.draft_id ?? null });
     return { ok: true, board: `${config.baseUrl}/admin/office` };
   }));
+
+  server.registerTool('agency_insights', {
+    title: 'What the ops agents found',
+    description: 'Read-only: the analyst\'s latest weekly report (what worked on each page; posts before the Meta app went Live are not counted), open proposals from sales (lead follow-ups) and kb (knowledge additions), and the manager\'s last morning report. The strategist reads this before planning a week. Changes nothing.',
+    inputSchema: {},
+    annotations: { readOnlyHint: true },
+  }, wrap(async () => {
+    const [analyst, manager, proposals] = await Promise.all([
+      opsStore.latestReports({ agent: 'analyst', limit: 2 }),
+      officeStore.log(5, 'manager'),
+      opsStore.listSuggestions({ status: 'pending', limit: 30 }),
+    ]);
+    return {
+      analyst: analyst.map((r) => ({ at: r.created_at, period: [r.period_start, r.period_end], text: r.text, pages: r.data?.pages })),
+      proposals: proposals.map((x) => ({ id: x.id, agent: x.agent, kind: x.kind, title: x.title, body: x.body, at: x.created_at })),
+      manager: manager.map((m) => ({ at: m.created_at, status: m.status, task: m.task })),
+      board: `${config.baseUrl}/admin/office`,
+    };
+  }));
+
+  server.registerTool('run_ops_agent', {
+    title: 'Run an ops agent now',
+    description: 'Runs one operations agent now instead of waiting for its schedule: manager (morning report), sales (lead scores, follow-up drafts), analyst (weekly post results), kb (knowledge additions from unanswered questions). It writes proposals for a person and sends the summary to the team Telegram group. It never messages a customer, publishes or changes the knowledge base.',
+    inputSchema: { agent: z.enum(['manager', 'sales', 'analyst', 'kb']) },
+    annotations: { destructiveHint: false, openWorldHint: true },
+  }, wrap(async ({ agent }) => ({ agent, result: await opsAgents.run[agent](), board: `${config.baseUrl}/admin/office/${agent}` })));
 }

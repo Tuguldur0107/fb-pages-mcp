@@ -16,7 +16,7 @@ export const AGENTS = [
   ['kb', 'Мэдлэгийн сангийн хянагч', 'Ботын хариулж чадаагүй асуултаас мэдлэг нэмнэ', 5],
 ].map(([key, name, role, phase]) => ({ key, name, role, phase }));
 // Phases up to this one are built; later agents show as "coming" until they report.
-export const ACTIVE_PHASE = 2;
+export const ACTIVE_PHASE = 5;
 export const AGENT_KEYS = AGENTS.map((a) => a.key);
 export const AGENT_STATUSES = { working: 'Ажиллаж байна', done: 'Дууссан', waiting: 'Хүлээгдэж байна', idle: 'Сул' };
 

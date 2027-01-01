@@ -116,6 +116,16 @@ test('approvals: only a reviewed draft enters the queue; approve publishes once;
 
 async function startAdmin() {
   const drafts = memDrafts();
+  const ops = {
+    items: [{ id: 1, agent: 'sales', kind: 'follow_up', ref: 'lead:7', title: 'Бат <b>, шинэ, 2 хоног', body: 'Ноорог:\nСайн байна уу?', status: 'pending', created_at: new Date() }],
+    decided: [],
+    async listSuggestions({ agent }) { return this.items.filter((x) => x.agent === agent && x.status === 'pending'); },
+    async countSuggestions() { return this.items.filter((x) => x.status === 'pending').length; },
+    async decide(id, v) { const x = this.items.find((i) => i.id === id && i.status === 'pending'); if (!x) return false; x.status = v.status; this.decided.push([id, v]); return true; },
+    async latestReports({ agent }) { return agent === 'analyst' ? [{ text: 'Шилдэг пост: тооллого', created_at: new Date() }] : []; },
+  };
+  const runs = [];
+  const runOps = { sales: async () => { runs.push('sales'); }, analyst: async () => {}, kb: async () => {}, manager: async () => {} };
   const approveCalls = [];
   const office = {
     rows: [{ agent: 'critic', status: 'working', task: 'Постер #1-г шалгаж байна <b>', note: null, progress: 60, draft_id: 1, updated_at: new Date() }],
@@ -147,14 +157,14 @@ async function startAdmin() {
   app.use(createAdminRouter({
     secret: 's3cret', sessionKey: Buffer.alloc(32, 7), store, messenger: {}, actions: createBotActions({ store, messenger: {}, pauseHours: 24 }),
     settings: createSettings({ store, env: {} }), notify: { async send() {} }, listPages: async () => [{ id: 'P1', name: 'Chipmo' }],
-    tzOffsetMinutes: 480, agency: { approvals, drafts, office },
+    tzOffsetMinutes: 480, agency: { approvals, drafts, office, ops, runOps },
   }));
   const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   const post = (path, body, cookie) => fetch(base + path, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base, ...(cookie ? { cookie } : {}) }, body: new URLSearchParams(body).toString() });
   const get = (path, cookie) => fetch(base + path, { redirect: 'manual', headers: cookie ? { cookie } : {} });
   const login = async (body) => (await post('/admin/login', body)).headers.get('set-cookie').split(';')[0];
-  return { server, post, get, login, drafts, approveCalls, store };
+  return { server, post, get, login, drafts, approveCalls, store, ops, runs };
 }
 
 test('admin: office board and approval queue (owner approves, staff cannot)', async () => {
@@ -357,4 +367,35 @@ test('draft_detail: full caption, critic notes, big poster and reel preview', as
   assert.equal(d2.kind, 'reel');
   assert.equal(d2.video.base64, Buffer.from('mp4').toString('base64'));
   await assert.rejects(draftDetail({ drafts, id: 9, readImage: async () => png }), /No draft/);
+});
+
+test('admin: ops agents show proposals; a person marks them; only the owner runs an agent', async () => {
+  const t = await startAdmin();
+  try {
+    const owner = await t.login({ secret: 's3cret' });
+    const office = await (await t.get('/admin/office', owner)).text();
+    assert.ok(office.includes('Агентуудын 1 санал шийдвэр хүлээж байна'));
+    const sales = await (await t.get('/admin/office/sales', owner)).text();
+    assert.ok(sales.includes('Бат &lt;b&gt;, шинэ, 2 хоног'), 'title escaped');
+    assert.ok(sales.includes('Сайн байна уу?'));
+    assert.ok(sales.includes('Одоо ажиллуулах'));
+    const analyst = await (await t.get('/admin/office/analyst', owner)).text();
+    assert.ok(analyst.includes('Шилдэг пост: тооллого'), 'latest report shown');
+    assert.ok(!(await (await t.get('/admin/office/critic', owner)).text()).includes('Одоо ажиллуулах'), 'content agents have no run button');
+
+    const staff = await t.login({ username: 'bat', secret: 'pass-word-123' });
+    assert.ok(!(await (await t.get('/admin/office/sales', staff)).text()).includes('Одоо ажиллуулах'));
+    const denied = await t.post('/admin/office/sales/run', {}, staff);
+    assert.match(denied.headers.get('location'), /err=/);
+    assert.deepEqual(t.runs, [], 'staff cannot run an agent');
+    const done = await t.post('/admin/office/suggestions/1', { status: 'done' }, staff);
+    assert.match(done.headers.get('location'), /ok=/);
+    assert.deepEqual(t.ops.decided[0], [1, { status: 'done', by: 'Бат' }]);
+    assert.equal((await t.post('/admin/office/suggestions/1', { status: 'nope' }, owner)).status, 400);
+
+    const ran = await t.post('/admin/office/sales/run', {}, owner);
+    assert.match(ran.headers.get('location'), /ok=/);
+    assert.deepEqual(t.runs, ['sales']);
+    assert.ok(t.store.audits.some((a) => a.action === 'ops_run'));
+  } finally { t.server.close(); }
 });

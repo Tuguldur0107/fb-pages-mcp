@@ -41,6 +41,14 @@ export const config = {
     telegramToken: process.env.TELEGRAM_BOT_TOKEN || '',
     telegramChatId: process.env.TELEGRAM_CHAT_ID || '',
   },
+  // Agency operations agents (sales, analyst, kb, morning report). AGENCY_OPS=0 turns their schedule off.
+  agencyOps: {
+    enabled: process.env.AGENCY_OPS !== '0',
+    model: process.env.AGENCY_OPS_MODEL || process.env.BOT_MODEL || 'claude-haiku-5-5',
+    // The analyst ignores posts before this day: until the Meta app went Live they were not shown to the public.
+    countFrom: process.env.AGENCY_COUNT_FROM || '2027-01-01T00:00:00+08:00',
+    intervalMs: Number(process.env.AGENCY_OPS_INTERVAL_MS || 10 * 60_000),
+  },
 };
 
 export const FB_SCOPES = [

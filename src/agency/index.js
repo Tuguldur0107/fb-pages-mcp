@@ -2,13 +2,17 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { pool } from '../db.js';
+import Anthropic from '@anthropic-ai/sdk';
+import { pool, listPages } from '../db.js';
 import { config } from '../config.js';
-import { publishPost, publishReel, checkScheduleWindow } from '../publish.js';
+import { publishPost, publishReel, checkScheduleWindow, listPosts, postInsights, listScheduledOnMeta } from '../publish.js';
 import { publicUrl } from '../media.js';
-import { botNotify } from '../bot/index.js';
+import { botNotify, botStore } from '../bot/index.js';
 import { createDraftStore, createApprovals } from './drafts.js';
-import { createOfficeStore } from './office.js';
+import { createOfficeStore, AGENTS } from './office.js';
+import { createOpsStore, createOpsAgents } from './ops.js';
+import { brandForPage, BRANDS } from '../bot/brands.js';
+import { loadKb } from '../bot/prompt.js';
 
 export const draftStore = createDraftStore(pool);
 export const approvals = createApprovals({
@@ -29,3 +33,63 @@ export async function savePoster(buf) {
 }
 
 export const officeStore = createOfficeStore(pool);
+
+// ---------- Operations agents: sales, analyst, kb and the manager's morning report ----------
+
+export const opsStore = createOpsStore(pool);
+
+// Plain text from Claude for the ops agents; null (rules only) when no API key is set.
+function opsLlm() {
+  if (!config.bot.anthropicKey) return null;
+  const client = new Anthropic({ apiKey: config.bot.anthropicKey });
+  return {
+    async text(system, user, maxTokens) {
+      const res = await client.messages.create({ model: config.agencyOps.model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] });
+      console.log(`[agency/ops] ${config.agencyOps.model} in ${res.usage?.input_tokens} out ${res.usage?.output_tokens}`);
+      return res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim() || null;
+    },
+  };
+}
+
+// Brand pages only (Chipmo2/3 are unrelated empty pages and are left out).
+const BRAND_PAGE_IDS = new Set(['103941191433888', '1311047612094128']);
+
+export const opsAgents = createOpsAgents({
+  store: botStore,
+  ops: opsStore,
+  office: officeStore,
+  drafts: draftStore,
+  notify: botNotify,
+  llm: opsLlm(),
+  tzOffsetMinutes: config.bot.tzOffsetMinutes,
+  countFrom: config.agencyOps.countFrom,
+  watchAgents: AGENTS.filter((a) => ['strategist', 'composer', 'critic', 'video'].includes(a.key)).map((a) => [a.key, a.name]),
+  pages: async () => (await listPages()).filter((p) => BRAND_PAGE_IDS.has(p.id)).map((p) => ({ ...p, brand: brandForPage(p.id)?.key || null })),
+  async posts(pageId) {
+    const posts = await listPosts(pageId, { limit: 25 });
+    for (const p of posts) {
+      const m = await postInsights(pageId, p.id, ['post_media_view', 'post_clicks']).catch(() => []);
+      p.views = m.find((x) => x.metric === 'post_media_view')?.value ?? null;
+      p.clicks = m.find((x) => x.metric === 'post_clicks')?.value ?? 0;
+    }
+    return posts;
+  },
+  scheduled: (pageId) => listScheduledOnMeta(pageId),
+  kb: async (brand) => (BRANDS[brand] ? loadKb(BRANDS[brand].kbDir) : ''),
+});
+
+export function startOpsAgents() {
+  if (!config.agencyOps.enabled) { console.log('[agency/ops] off (AGENCY_OPS=0)'); return; }
+  let busy = false;
+  const tick = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const ran = await opsAgents.tick();
+      if (ran.length) console.log(`[agency/ops] ran: ${ran.join(', ')}`);
+    } catch (e) { console.error('[agency/ops] tick error', e.message); } finally { busy = false; }
+  };
+  setTimeout(tick, 30_000);
+  setInterval(tick, config.agencyOps.intervalMs);
+  console.log(`[agency/ops] on: manager and sales daily 09:00, analyst and kb Mondays 09:00 (${config.defaultTz})`);
+}
