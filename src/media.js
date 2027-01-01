@@ -234,6 +234,20 @@ export async function videoFrames(videoUrl, { count = 4, width = 540 } = {}) {
   }
 }
 
+/** The first picture of a post as a small JPEG, for pages that show many posts at once. */
+export async function imageThumb(url, { width = 240 } = {}) {
+  await ensureMediaDir();
+  const tmp = await fs.mkdtemp(path.join(config.mediaDir, 'tmp-'));
+  try {
+    const src = path.join(tmp, 'i'); const out = path.join(tmp, 't.jpg');
+    await download(url, src);
+    await run('ffmpeg', ['-y', '-i', src, '-frames:v', '1', '-vf', `scale=${Math.round(width)}:-2`, '-q:v', '5', out]);
+    return await fs.readFile(out);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+}
+
 /** A small MP4 preview of a video (about 360 px wide, low bitrate) for pages that can only show inline data. */
 export async function previewVideo(videoUrl, { width = 360, maxSeconds = 60 } = {}) {
   await ensureMediaDir();

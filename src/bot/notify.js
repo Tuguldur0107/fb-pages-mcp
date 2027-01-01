@@ -12,14 +12,30 @@ export function createNotifier({ token, chatId, fetchImpl = fetch }) {
     return { ok: res.ok && data.ok !== false, status: res.status, data };
   }
 
-  async function sendTo(id, text) {
-    const r = await api('sendMessage', { chat_id: id, text: text.slice(0, 4000), disable_web_page_preview: true });
+  // photo: https picture shown above the text. button: { text, url } under it. When Telegram refuses either
+  // (picture too large, address not allowed), the plain text still goes out.
+  async function sendRich(id, text, { photo, button }) {
+    const reply_markup = button?.url ? { inline_keyboard: [[{ text: button.text, url: button.url }]] } : undefined;
+    if (photo) {
+      const r = await api('sendPhoto', { chat_id: id, photo, caption: text.slice(0, 1000), reply_markup });
+      if (r.ok || r.data?.parameters?.migrate_to_chat_id) return r;
+      console.error('[bot/notify] Telegram refused the picture:', String(r.data?.description || r.status).slice(0, 200));
+    }
+    if (reply_markup) {
+      const r = await api('sendMessage', { chat_id: id, text: text.slice(0, 4000), disable_web_page_preview: true, reply_markup });
+      if (r.ok || r.data?.parameters?.migrate_to_chat_id) return r;
+    }
+    return api('sendMessage', { chat_id: id, text: `${text.slice(0, 3600)}${button?.url ? `\n${button.url}` : ''}`, disable_web_page_preview: true });
+  }
+
+  async function sendTo(id, text, extra = {}) {
+    const r = await sendRich(id, text, extra);
     // A group that became a supergroup gets a new id; Telegram says which.
     const moved = r.data?.parameters?.migrate_to_chat_id;
     if (!r.ok && moved) {
       console.error(`[bot/notify] Telegram group moved to ${moved}; using it. Set TELEGRAM_CHAT_ID=${moved}.`);
       chat = String(moved);
-      return api('sendMessage', { chat_id: chat, text: text.slice(0, 4000), disable_web_page_preview: true });
+      return sendRich(chat, text, extra);
     }
     return r;
   }
@@ -28,13 +44,13 @@ export function createNotifier({ token, chatId, fetchImpl = fetch }) {
     configured: () => !!(token && chat),
     chatId: () => chat,
     lastResult: () => last,
-    async send(text) {
+    async send(text, extra = {}) {
       if (!token || !chat) {
         console.log('[bot/notify]', text.split('\n')[0]);
         return false;
       }
       try {
-        const r = await sendTo(chat, text);
+        const r = await sendTo(chat, text, extra);
         last = { ok: r.ok, at: new Date(), error: r.ok ? null : (r.data?.description || `HTTP ${r.status}`) };
         if (!r.ok) console.error('[bot/notify] Telegram failed', r.status, String(last.error).slice(0, 200));
         return r.ok;

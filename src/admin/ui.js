@@ -47,7 +47,7 @@ const NAV = [
   ['chats', '/admin/conversations', 'Чатууд', icon.chat],
   ['leads', '/admin/leads', 'Лидүүд', icon.leads],
   ['questions', '/admin/questions', 'Асуултууд', icon.help],
-  ['office', '/admin/office', 'Агентлаг', icon.office],
+  ['office', '/admin/office', 'Оффис', icon.office],
   ['approvals', '/admin/approvals', 'Зөвшөөрөл', icon.approve, true],
   ['auto', '/admin/auto', 'Автомат', icon.bolt, true],
   ['pages', '/admin/pages', 'Пэйжүүд', icon.pages, true],

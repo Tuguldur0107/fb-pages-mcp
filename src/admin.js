@@ -5,6 +5,7 @@
 // POST forms are protected by SameSite=Strict cookies plus an Origin/Referer check.
 // Look and feel lives in src/admin/ui.js; every value from the database goes through esc().
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import express from 'express';
 import { costUsd } from './bot/pricing.js';
 import { replyWindowLeft } from './bot/actions.js';
@@ -17,6 +18,8 @@ import { hashPassword, verifyPassword, passwordProblem, createLoginLimiter } fro
 import { AGENTS, AGENT_STATUSES, LOG_DAYS, ACTIVE_PHASE } from './agency/office.js';
 import { DRAFT_STATUSES, criticWarns } from './agency/drafts.js';
 import { questionRef } from './agency/ops.js';
+import { buildOffice } from './agency/office-data.js';
+import { scene, handsLine } from './admin/office/office-scene.js';
 
 export { barChart } from './admin/ui.js';
 
@@ -84,6 +87,9 @@ export function createAdminRouter(deps) {
     }
   };
   const back = (res, url, kind, msg) => res.redirect(303, `${url}${url.includes('?') ? '&' : '?'}${kind}=${encodeURIComponent(msg)}`);
+
+  // The office asks with "Accept: application/json" and stays on the page; a form gets the usual redirect.
+  const answer = (req, res, url, kind, msg) => (req.get('accept') === 'application/json' ? res.json({ ok: kind === 'ok', message: msg }) : back(res, url, kind, msg));
 
   // Session cookie: "<expiry>.<login time>.<user id>.<signature>". Cookies from before the login time was
   // added ("<expiry>.<user id>.<signature>") stay valid. User 0 is the owner who logs in with MCP_SECRET;
@@ -817,8 +823,48 @@ export function createAdminRouter(deps) {
   // Tolerates an office store without the history helpers (older deploys, tests).
   const doneCounts = async () => (agency.office.doneCounts ? agency.office.doneCounts() : {});
 
-  r.get('/admin/office', wrap(async (req, res) => {
+  // ---------- The office as a scene: people at their desks, the week's wall, waiting customers ----------
+  const officeData = (req) => buildOffice({
+    store, agency, listPages, tzOffsetMinutes, dailyCostUsd, owner: req.user?.role === 'owner',
+    spentToday: async () => sumCost(await store.usageByModel(dayStart())),
+  });
+  const ASSETS = { 'office.js': 'text/javascript', 'office-scene.js': 'text/javascript', 'office.css': 'text/css' };
+  r.get('/admin/assets/:file', wrap(async (req, res) => {
+    const type = Object.hasOwn(ASSETS, req.params.file) ? ASSETS[req.params.file] : null;
+    if (!type) return res.status(404).send('Not found');
+    const body = await fs.readFile(new URL(`./admin/office/${req.params.file}`, import.meta.url));
+    res.setHeader('Cache-Control', 'private, no-cache');
+    return res.type(type).send(body);
+  }));
+  r.get('/admin/office/data', wrap(async (req, res) => (agency ? res.json(await officeData(req)) : res.status(404).send('Not found'))));
+  // Small pictures of posts. The owner's alone, like the posts themselves.
+  r.get('/admin/office/thumb/:id', ownerOnly, wrap(async (req, res) => {
+    const d = /^\d{1,9}$/.test(req.params.id) && agency ? await agency.drafts.get(Number(req.params.id)) : null;
+    const url = d && !d.video_url ? d.image_urls?.[0] : null;
+    if (!/^https:\/\//.test(url || '')) return res.status(404).send('Not found');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    try {
+      if (agency.thumb) return res.type('image/jpeg').send(await agency.thumb(url));
+    } catch (e) { console.error('[admin/office] thumb:', e.message.slice(0, 200)); }
+    return res.redirect(302, url);
+  }));
+
+  r.get('/admin/office', wrap(async (req, res, next) => {
     if (!agency) return page(res, 'Агентлаг', `<div class="card">${empty(icon.office, 'Агентлаг тохируулаагүй байна')}</div>`, { active: 'office' });
+    if (req.query.view === 'list') return officeList(req, res, next);
+    const d = await officeData(req);
+    return page(res, 'Оффис', `<link rel="stylesheet" href="/admin/assets/office.css"><div class="of"><div class="of-grid" id="of-scene">${scene(d)}</div></div>
+      <div class="row" style="margin-top:14px"><button type="button" class="sec" id="of-still" aria-pressed="false">Хөдөлгөөн зогсоох</button><a class="btn sec" href="/admin/office?view=list">Жагсаалтаар харах</a></div>
+      <div class="of-toast" id="of-toast" role="status"></div>
+      <dialog class="of-dlg" id="of-dlg" aria-labelledby="of-h"><button type="button" class="of-x" data-a="close" aria-label="Хаах">×</button><div class="of-sheet" id="of-box"></div></dialog>
+      <noscript><p class="note">Ажилтан дээр дарахад JavaScript хэрэгтэй. <a href="/admin/office?view=list">Жагсаалтаар харах</a></p></noscript>
+      <script type="application/json" id="of-data">${JSON.stringify(d).replace(/</g, '\\u003c')}</script>
+      <script type="module" src="/admin/assets/office.js"></script>`,
+    { active: 'office', sub: `<span id="of-sub">${handsLine(d)}</span>` });
+  }));
+
+  // The same as a plain list, with the last changes.
+  async function officeList(req, res) {
     const [rows, logRows, pending, done, proposals] = await Promise.all([agency.office.list(), agency.office.log(30), agency.drafts.countPending(), doneCounts(), agency.ops ? agency.ops.countSuggestions() : 0]);
     const by = new Map(rows.map((x) => [x.agent, x]));
     const count = { working: 0, done: 0, waiting: 0, idle: 0 };
@@ -844,8 +890,8 @@ export function createAdminRouter(deps) {
     await page(res, 'Агентлагийн оффис', `<div class="stack">${kpis}<div class="office">${desks}</div>
       <div class="card"><h3 style="margin:0 0 10px">Сүүлийн өөрчлөлтүүд</h3>${timeline}</div>
       <p class="muted">Агент дээр дарж түүний хийсэн ажлын түүхийг харна. Хуудас 30 секунд тутам шинэчлэгдэнэ.</p></div>
-      <script>setTimeout(()=>location.reload(),30000)</script>`, { active: 'office', sub: 'Агент бүрийн одоогийн ажил' });
-  }));
+      <script>setTimeout(()=>location.reload(),30000)</script>`, { active: 'office', sub: 'Агент бүрийн одоогийн ажил', actions: '<a class="btn sec" href="/admin/office">Оффис</a>' });
+  }
 
   // One agent: what it is doing now and everything it finished (history kept LOG_DAYS days).
   r.get('/admin/office/:agent', wrap(async (req, res) => {
@@ -909,7 +955,7 @@ export function createAdminRouter(deps) {
     // Knowledge added: the questions that asked for it are resolved with it.
     if (ok && p?.ref) for (const e of await store.listEvents({ kinds: ['unknown', 'handoff'], resolved: false, limit: 500 })) if (questionRef(e.brand, e.question || e.detail) === p.ref) await store.resolveEvent(e.id);
     await log(req, `suggestion_${st}`, id);
-    back(res, req.get('referer')?.includes('/admin/office/') ? new URL(req.get('referer')).pathname : '/admin/office', ok ? 'ok' : 'err', ok ? 'Тэмдэглэлээ' : 'Аль хэдийн шийдэгдсэн байна');
+    answer(req, res, req.get('referer')?.includes('/admin/office/') ? new URL(req.get('referer')).pathname : '/admin/office?view=list', ok ? 'ok' : 'err', ok ? 'Тэмдэглэлээ' : 'Аль хэдийн шийдэгдсэн байна');
   }));
 
   r.post('/admin/office/:agent/run', wrap(async (req, res) => {
@@ -1002,20 +1048,20 @@ export function createAdminRouter(deps) {
     if (!agency || !Number.isInteger(id) || id <= 0) return res.status(400).send('Bad id');
     const by = req.user?.name || 'Эзэмшигч';
     try {
-      if (!['approve', 'reject'].includes(req.body.decision)) return back(res, '/admin/approvals', 'err', NO_DECISION);
+      if (!['approve', 'reject'].includes(req.body.decision)) return answer(req, res, '/admin/approvals', 'err', NO_DECISION);
       if (req.body.decision === 'reject') {
         await agency.approvals.reject(id, { by, note: String(req.body.note || '').slice(0, 500) });
         await log(req, 'draft_reject', `post ${id}`, req.body.note || null);
-        return back(res, '/admin/approvals', 'ok', `#${id} постыг татгалзлаа.`);
+        return answer(req, res, '/admin/approvals', 'ok', `#${id} постыг татгалзлаа.`);
       }
       const caption = String(req.body.caption || '').trim();
-      if (!caption) return back(res, '/admin/approvals', 'err', 'Caption хоосон байна.');
+      if (!caption) return answer(req, res, '/admin/approvals', 'err', 'Caption хоосон байна.');
       const scheduleAt = fromLocal(req.body.schedule_at);
       await agency.approvals.approve(id, { caption: caption.slice(0, 5000), scheduleAt, by });
       await log(req, 'draft_approve', `post ${id}`, scheduleAt ? `scheduled ${t(scheduleAt)}` : 'now');
-      return back(res, '/admin/approvals', 'ok', scheduleAt ? `#${id} пост ${t(scheduleAt)}-д нийтлэгдэхээр хуваарьт орлоо.` : `#${id} пост нийтлэгдлээ.`);
+      return answer(req, res, '/admin/approvals', 'ok', scheduleAt ? `#${id} пост ${t(scheduleAt)}-д нийтлэгдэхээр хуваарьт орлоо.` : `#${id} пост нийтлэгдлээ.`);
     } catch (e) {
-      return back(res, '/admin/approvals', 'err', e.message);
+      return answer(req, res, '/admin/approvals', 'err', e.message);
     }
   }));
 

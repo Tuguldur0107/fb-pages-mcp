@@ -115,7 +115,8 @@ export function createApprovals({ drafts, publish, checkWindow, notify = null, a
       const d = await drafts.create({ ...input, brand: input.brand || kit?.key || null });
       if (notify) {
         const when = input.scheduleAt ? ` · ${input.scheduleAtLabel || ''}`.trimEnd() : '';
-        await notify.send(`${input.videoUrl ? '🎬 Зөвшөөрөл хүлээж буй reel' : '📝 Зөвшөөрөл хүлээж буй пост'} #${d.id} (${kit?.name || input.pageName || input.pageId})${when}\n${String(input.caption).slice(0, 180)}\n${adminUrl ? `${adminUrl}/admin/approvals?post=${d.id}` : ''}`).catch(() => {});
+        await notify.send(`${input.videoUrl ? '🎬 Зөвшөөрөл хүлээж буй reel' : '📝 Зөвшөөрөл хүлээж буй пост'} #${d.id} (${kit?.name || input.pageName || input.pageId})${when}\n${String(input.caption).slice(0, 180)}${criticWarns(input.critic) ? '\n⚠️ Шүүмжлэгч анхааруулсан, нээж уншаарай.' : ''}`,
+          { photo: input.videoUrl ? null : input.imageUrls?.[0] || null, button: adminUrl ? { text: 'Постыг нээх', url: `${adminUrl}/admin/approvals?post=${d.id}` } : null }).catch(() => {});
       }
       return d;
     },

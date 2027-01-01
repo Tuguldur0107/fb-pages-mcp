@@ -1,0 +1,203 @@
+// Draws the office from the JSON of /admin/office/data. Pure functions: the server uses them for the first
+// paint and the browser for every update. All text from the data goes through esc().
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const thumb = (id) => `/admin/office/thumb/${Number(id)}`;
+
+// ---------- People: flat drawings of Mongolian office staff. The pose tells the state, colour only helps.
+const SKIN = ['#EBBE98', '#DFAA80', '#E5B48C'];
+const INK = '#1D191F';
+const HAIR = {
+  short: ['', '<path d="M47 57Q44 31 70 30Q96 31 93 57Q90 46 81 43Q64 48 55 43Q50 48 47 57Z"/>'],
+  side: ['', '<path d="M47 58Q43 32 68 29Q97 29 93 58Q91 50 88 45Q74 46 62 39Q56 47 50 48Z"/>'],
+  bob: ['<path d="M43 62Q41 29 70 28Q99 29 97 62L98 79Q91 85 84 80H56Q49 85 42 79Z"/>', '<path d="M49 54Q50 35 70 35Q90 35 91 54Q84 42 70 46Q56 42 49 54Z"/>'],
+  long: ['<path d="M43 62Q41 28 70 27Q99 28 97 62L103 108Q92 114 84 104H56Q48 114 37 108Z"/>', '<path d="M49 56Q49 35 69 35Q91 35 91 56Q88 44 69 39Q54 44 49 56Z"/>'],
+  bun: ['<circle cx="70" cy="25" r="10"/>', '<path d="M48 56Q46 32 70 31Q94 32 92 56Q88 43 70 41Q52 43 48 56Z"/>'],
+  tail: ['<path d="M86 38Q112 44 106 92Q97 90 95 72Q94 54 84 46Z"/>', '<path d="M48 56Q45 31 70 30Q95 31 92 56Q86 42 66 42Q54 45 48 56Z"/>'],
+};
+const STYLES = Object.keys(HAIR);
+// Each agent keeps one look.
+const LOOK = {
+  manager: { h: 'side', sk: 1, c: '#24395F' }, strategist: { h: 'bun', sk: 0, c: '#E0A33A' }, copywriter: { h: 'short', sk: 2, gl: 1, c: '#3F7D86' },
+  designer: { h: 'bob', sk: 0, c: '#B8546A' }, composer: { h: 'short', sk: 1, c: '#6A7F3F' }, critic: { h: 'long', sk: 2, gl: 1, c: '#5B4B86' },
+  video: { h: 'side', sk: 0, c: '#4A5A78' }, support: { h: 'tail', sk: 0, hs: 1, c: '#D9772B' }, sales: { h: 'short', sk: 1, c: '#2F6E55' },
+  analyst: { h: 'long', sk: 1, c: '#3E63A8' }, kb: { h: 'bun', sk: 2, gl: 1, c: '#8A5B3C' },
+};
+const SHIRTS = ['#B8546A', '#4B7A5A', '#3E63A8', '#D9772B', '#5B4B86', '#3F7D86'];
+// A customer's look comes from the chat number only, never from a name.
+const lookOf = (id) => ({ h: STYLES[id % 6], sk: id % 3, c: SHIRTS[(id * 5 + 1) % 6] });
+
+const face = (o, asleep = false) => {
+  const s = SKIN[o.sk];
+  return `<g fill="${INK}">${HAIR[o.h][0]}</g><rect x="62" y="74" width="16" height="20" rx="7" fill="${s}"/><path d="M62 84Q70 91 78 84V90H62Z" fill="#000" opacity=".12"/><ellipse cx="70" cy="60" rx="21" ry="24" fill="${s}"/><circle cx="48.5" cy="62" r="4" fill="${s}"/><circle cx="91.5" cy="62" r="4" fill="${s}"/><ellipse cx="57" cy="69" rx="4.5" ry="3" fill="#D9705E" opacity=".35"/><ellipse cx="83" cy="69" rx="4.5" ry="3" fill="#D9705E" opacity=".35"/>
+${asleep ? `<path d="M58 61q4 3 8 0M74 61q4 3 8 0" fill="none" stroke="${INK}" stroke-width="2.2" stroke-linecap="round"/><path d="M66 73h7" stroke="#8A4A3A" stroke-width="2" stroke-linecap="round"/>`
+    : `<path d="M57 55q5-3 9-1M74 54q5-2 9 1" fill="none" stroke="${INK}" stroke-width="2" stroke-linecap="round"/><path d="M58 61.5q4-3.5 8 0M74 61.5q4-3.5 8 0" fill="none" stroke="${INK}" stroke-width="2.4" stroke-linecap="round"/><path d="M64 71q6 5 12 0" fill="none" stroke="#8A4A3A" stroke-width="2.2" stroke-linecap="round"/>`}
+<g fill="${INK}">${HAIR[o.h][1]}</g>${o.gl ? '<g fill="none" stroke="#33405E" stroke-width="2"><circle cx="61.5" cy="62" r="7"/><circle cx="78.5" cy="62" r="7"/><path d="M68.5 62h3"/></g>' : ''}${o.hs ? '<path d="M47 60Q46 27 70 27Q94 27 93 60" fill="none" stroke="#33405E" stroke-width="4"/><rect x="42" y="56" width="9" height="15" rx="4" fill="#F0913A"/><rect x="89" y="56" width="9" height="15" rx="4" fill="#F0913A"/><path d="M46 70Q48 82 60 79" fill="none" stroke="#33405E" stroke-width="2.5"/>' : ''}`;
+};
+const head = (o) => `<svg viewBox="40 14 60 72" aria-hidden="true">${face(o)}</svg>`;
+const body = (c) => `<path d="M36 142Q37 91 62 90Q70 96 78 90Q103 91 104 142Z" fill="${c}"/><path d="M60 90L70 103L80 90" fill="none" stroke="#fff" stroke-width="3.5" stroke-linejoin="round" opacity=".9"/>`;
+const arm = (d, c) => `<path d="${d}" fill="none" stroke="${c}" stroke-width="13" stroke-linecap="round"/><path d="${d}" fill="none" stroke="#000" stroke-width="13" stroke-linecap="round" opacity=".1"/>`;
+const hand = (x, y, o) => `<circle cx="${x}" cy="${y}" r="6.5" fill="${SKIN[o.sk]}"/>`;
+const CHAIR = '<rect x="42" y="86" width="56" height="60" rx="14" fill="#33405E" opacity=".55"/>';
+const LAPTOP = '<rect x="44" y="116" width="52" height="33" rx="4" fill="#C6CFDE"/><rect x="44" y="116" width="52" height="33" rx="4" fill="#33405E" opacity=".12"/><circle cx="70" cy="132" r="4" fill="#fff"/>';
+const DESK = '<rect class="of-d1" x="6" y="148" width="128" height="9" rx="3"/><rect class="of-d2" x="14" y="157" width="112" height="21"/>';
+
+/** One person at a desk. pose: hand | work | done | rest | sleep. item: what the raised hand holds. */
+export function person(o, pose, item = '') {
+  const c = o.c;
+  let g;
+  if (pose === 'work') g = `${CHAIR}${body(c)}${face(o)}<g class="of-ty">${arm('M44 110Q36 128 54 136', c)}${hand(56, 136, o)}</g><g class="of-ty of-l8">${arm('M96 110Q104 128 86 136', c)}${hand(84, 136, o)}</g>${LAPTOP}<g class="of-i2"><circle class="of-ty" cx="112" cy="44" r="4"/><circle class="of-ty of-l8" cx="123" cy="44" r="4"/><circle class="of-ty" cx="134" cy="44" r="4"/></g>`;
+  else if (pose === 'hand') g = `<g transform="translate(0,-8)">${body(c)}${arm('M44 112Q34 128 46 146', c)}${hand(47, 148, o)}<g class="of-wv">${arm('M95 110Q118 98 116 58', c)}${item}${hand(116, 46, o)}</g>${face(o)}</g>`;
+  else if (pose === 'done') g = `${CHAIR}${body(c)}${face(o)}${arm('M44 110Q36 130 52 140', c)}${hand(54, 141, o)}${arm('M96 110Q108 124 92 112', c)}<rect x="76" y="98" width="17" height="17" rx="3" fill="#fff"/><path d="M76 103q-7 0-6 5t6 4" fill="none" stroke="#fff" stroke-width="3"/>${hand(92, 110, o)}<path class="of-up of-s2" d="M81 93q-4-5 0-9M88 93q-4-5 0-9" fill="none" stroke-width="2" stroke-linecap="round"/><circle class="of-ok" cx="118" cy="138" r="11"/><path d="M113 138l4 4 7-8" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`;
+  else if (pose === 'rest') g = `${CHAIR}${body(c)}${face(o)}${arm('M44 110Q34 132 58 142', c)}${arm('M96 110Q106 132 82 142', c)}${hand(61, 142, o)}${hand(79, 142, o)}`;
+  else g = `${CHAIR}<g transform="translate(0,20)">${body(c)}</g><g transform="rotate(14 70 110) translate(4,48)">${face(o, true)}</g>${arm('M38 142Q70 152 100 142', c)}<g class="of-up of-i2" font-family="Manrope,Inter,sans-serif" font-weight="800"><text x="100" y="74" font-size="20">z</text><text x="114" y="56" font-size="26">z</text></g>`;
+  return `<svg viewBox="0 0 140 178" aria-hidden="true">${g}${DESK}</svg>`;
+}
+
+const PLAY = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="#14223B"/><path d="M${x + w * 0.38} ${y + h * 0.36}v${h * 0.28}l${w * 0.3} ${-h * 0.14}z" fill="#F0913A"/>`;
+// A post picture inside an SVG: the poster, a play card for a reel, or a sheet with lines for text only.
+const pic = (p, x, y, w, h) => (p?.pic && p.id ? `<image href="${thumb(p.id)}" x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="xMidYMin slice"/>`
+  : p?.video || p?.reel ? PLAY(x, y, w, h)
+    : `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="#fff" stroke="#B9C6DF"/><path d="M${x + w * 0.16} ${y + h * 0.3}h${w * 0.68}M${x + w * 0.16} ${y + h * 0.5}h${w * 0.68}M${x + w * 0.16} ${y + h * 0.7}h${w * 0.4}" stroke="#8EA2C9" stroke-width="3" stroke-linecap="round"/>`);
+const HELD = {
+  manager: (d) => `<rect x="86" y="-36" width="64" height="80" rx="3" fill="#fff" stroke="#14223B" stroke-width="1.5"/>${pic(d.posts[0], 89, -33, 58, 74)}`,
+  sales: () => '<g class="of-rg"><rect x="103" y="2" width="26" height="46" rx="5" fill="#14223B"/><rect x="106" y="7" width="20" height="33" rx="2" fill="#F0913A"/></g><path d="M95 10q-6 9 0 18M137 10q6 9 0 18" fill="none" stroke="#C4281C" stroke-width="3" stroke-linecap="round"/>',
+  kb: () => '<path d="M94 -6h44v52h-44z" fill="#B8546A"/><path d="M99 -6v52" stroke="#fff" stroke-width="2"/><text x="111" y="30" font-size="26" font-weight="800" fill="#fff" font-family="Manrope,Inter,sans-serif">?</text>',
+};
+
+const agentButton = (d, key) => {
+  const a = d.agents.find((x) => x.key === key);
+  if (!a) return '';
+  return `<button type="button" class="of-p of-${a.pose}" data-a="agent" data-v="${esc(a.key)}" aria-haspopup="dialog" aria-label="${esc(`${a.full}. ${a.word}. ${a.line}`)}">${a.pose === 'hand' ? `<span class="of-n" aria-hidden="true">${a.needs > 99 ? '99+' : Number(a.needs)}</span>` : ''}${person(LOOK[a.key] || lookOf(1), a.pose, a.pose === 'hand' ? HELD[a.key]?.(d) || '' : '')}<b>${esc(a.name)}</b><small>${esc(a.word)}</small>${a.progress !== null ? `<i class="of-pr"><i style="width:${Number(a.progress)}%"></i></i>` : ''}</button>`;
+};
+
+// Ring over a waiting customer: how much of Messenger's 24 hours is left.
+const ring = (h) => {
+  const C = 2 * Math.PI * 15;
+  return `<circle class="of-rb" cx="70" cy="2" r="15" fill="none" stroke-width="6"/>${h > 0 ? `<circle cx="70" cy="2" r="15" fill="none" stroke="${h < 6 ? '#C4281C' : '#3E8A5B'}" stroke-width="6" stroke-dasharray="${(C * Math.min(1, h / 24)).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 70 2)" stroke-linecap="round"/>` : ''}`;
+};
+const customer = (c) => {
+  const o = lookOf(c.id);
+  return `<button type="button" data-a="wait" data-v="${Number(c.id)}" aria-haspopup="dialog" aria-label="${esc(`${c.name}. ${c.waited} хүлээсэн. ${c.left ? `Хариулахад ${c.left} үлдсэн` : 'Хариулах хугацаа дууссан'}`)}"><svg viewBox="28 -22 84 186" aria-hidden="true">${ring(c.hours)}<path d="M50 138h16v24h-16zM74 138h16v24h-16z" fill="#33405E"/>${body(o.c)}${arm('M44 110Q38 126 42 138', o.c)}${hand(42, 140, o)}${arm('M96 110Q102 126 98 138', o.c)}${hand(98, 140, o)}${face(o)}</svg>${esc(c.left || 'хаагдсан')}</button>`;
+};
+
+const sky = (h) => {
+  const light = h > 7 && h < 18; const edge = h === 7 || h === 17 || h === 18; const day = light || edge;
+  return `<div class="of-win" style="background:linear-gradient(${edge ? '#F4A261,#F8D9A8' : light ? '#7FB6E6,#DCEBF6' : '#101B3A,#2C3A66'})" aria-hidden="true"><svg viewBox="0 0 74 84" width="100%"><circle cx="${day ? 50 : 22}" cy="22" r="9" fill="${day ? '#FFF1B8' : '#EDEFF7'}"/><path d="M0 58L16 44L30 56L46 38L74 62V84H0Z" fill="${day ? '#6E8F7A' : '#1B2748'}"/><path d="M6 84V62h12v22M24 84V54h14v30M46 84V64h20v20" fill="${day ? '#E9E2D4' : '#0E1730'}"/></svg></div>`;
+};
+const COOLER = '<svg width="46" height="84" viewBox="0 0 46 84" aria-hidden="true"><path d="M12 4h22q5 8 3 20v8H9v-8Q7 12 12 4Z" fill="#DDEBF7" stroke="#8FB4D6" stroke-width="2"/>LEVEL<rect class="of-cd" x="5" y="32" width="36" height="48" rx="5" stroke-width="2"/><circle cx="23" cy="46" r="4" fill="#3E63A8"/></svg>';
+const cooler = (pct) => { const h = Math.round(26 * Math.min(100, pct) / 100); return COOLER.replace('LEVEL', h ? `<rect x="9.5" y="${32 - h}" width="27" height="${h}" fill="${pct < 20 ? '#E5806F' : '#6FB1E8'}"/>` : ''); };
+const EASEL = '<svg width="86" height="92" viewBox="0 0 86 92" aria-hidden="true"><path class="of-leg" d="M20 90L36 10M66 90L50 10M43 60V90" stroke-width="5" stroke-linecap="round"/><rect class="of-cd" x="8" y="12" width="70" height="52" rx="4" stroke-width="2"/><path d="M18 54V42h8v12M31 54V32h8v22M44 54V38h8v16" fill="#6F8FCB"/><path d="M57 54V24h8v30" fill="#F0913A"/></svg>';
+const BOOKS = [['#3E63A8', 36], ['#E0A33A', 30], ['#4B7A5A', 38], ['#B8546A', 33], ['#3F7D86', 36], ['#D9772B', 29], ['#5B4B86', 37], ['#8EA2C9', 32]];
+
+function calendar(d) {
+  return `<div class="of-cal">${d.wall.map((w) => {
+    const it = w.items[0];
+    const label = `${w.day} ${w.num}: ${w.items.length ? `${w.items.length} пост, ${w.items.map((x) => x.time).join(', ')}` : 'хоосон'}`;
+    return `<button type="button" class="${w.today ? 'of-t' : ''}" data-a="day" data-v="${esc(w.date)}" aria-haspopup="dialog" aria-label="${esc(label)}"${w.items.length ? '' : ' disabled'}><span>${esc(w.day)} <b>${Number(w.num)}</b></span><span class="of-slot" data-day="${esc(w.date)}">${it ? `<svg viewBox="0 0 40 50" preserveAspectRatio="xMidYMin slice" aria-hidden="true">${pic(it, 0, 0, 40, 50)}</svg>` : ''}${w.items.length > 1 ? `<i class="of-more">${w.items.length}</i>` : ''}</span></button>`;
+  }).join('')}</div>`;
+}
+
+function results(d) {
+  const items = d.results?.items || [];
+  if (!items.length) return `<div class="of-tv of-off"><span>${d.results ? 'Тоолох пост алга' : 'Анализчийн анхны тайлан гараагүй'}</span></div>`;
+  const max = Math.max(1, ...items.map((x) => x.value));
+  return `<svg class="of-tv" viewBox="0 0 220 150" role="img" aria-label="${esc(`Шилдэг пост: ${items.map((x) => `${x.title || 'пост'} ${x.value} ${x.unit}`).join('; ')}`)}">${items.map((x, i) => {
+    const k = Math.max(3, 62 * x.value / max); const l = 12 + i * 52;
+    return `<rect x="${l}" y="${(96 - k).toFixed(1)}" width="40" height="${k.toFixed(1)}" rx="4" fill="${i ? '#6F8FCB' : '#F0913A'}"/><text x="${l + 20}" y="${(90 - k).toFixed(1)}" text-anchor="middle" font-size="15" font-weight="700" fill="#DCE4F3">${Number(x.value)}</text>${pic(x, l + 4, 101, 32, 40)}`;
+  }).join('')}</svg>`;
+}
+
+function shelf(d) {
+  const gaps = Math.min(4, d.questions.length);
+  const books = (from, to) => BOOKS.slice(from, to).map(([c, h]) => `<i style="background:${c};height:${h}px"></i>`).join('');
+  const row = (n, from) => `<span class="of-sh">${books(from, from + 7 - n * 2)}${'<u>?</u>'.repeat(n)}</span>`;
+  return `<button type="button" class="of-shelf" data-a="agent" data-v="kb" aria-haspopup="dialog" aria-label="${gaps ? `Бот хариулж чадаагүй ${d.questions.length} асуулт` : 'Дутуу хариулт алга'}">${row(Math.ceil(gaps / 2), 0)}${row(Math.floor(gaps / 2), 1)}</button>`;
+}
+
+export const handsLine = (d) => (d.hands ? `${Number(d.hands)} ажилтан таныг хүлээж байна` : 'Таныг хүлээж буй ажил алга');
+
+/** The four rooms. */
+export function scene(d) {
+  const P = (k) => agentButton(d, k);
+  const queue = d.waiting.slice(0, 3);
+  return `<section class="of-room of-a" aria-label="Менежерийн өрөө"><div class="of-row of-top"><div class="of-g"><h2>7 хоногийн хана</h2>${calendar(d)}</div>${sky(d.hour)}</div>
+<div class="of-row of-mgr">${P('manager')}<button type="button" class="of-sm" data-a="story" data-v="0" aria-haspopup="dialog">${EASEL}<b>Өглөөний тайлан</b></button>${d.budget === null ? '' : `<div class="of-sm"><span aria-hidden="true">${cooler(d.budget)}</span><b>${Number(d.budget)}%</b>AI төсөв үлдсэн</div>`}</div></section>
+<section class="of-room of-b" aria-label="Контент студи"><h2>Контент студи</h2><div class="of-six">${['strategist', 'copywriter', 'designer', 'composer', 'critic', 'video'].map(P).join('')}</div></section>
+<section class="of-room of-c" aria-label="Харилцагчийн танхим"><div><h2>Харилцагчийн танхим</h2><p class="of-bub">${d.talking ? `<span aria-hidden="true">${Array.from({ length: Math.min(5, d.talking) }, (_, i) => `<i>${head(lookOf(i + 2))}</i>`).join('')}</span>Бот сүүлийн цагт ${Number(d.talking)} хүнтэй ярьсан` : 'Бот сүүлийн цагт чатлаагүй'}</p></div>
+<div class="of-row of-hall"><div class="of-q">${queue.length ? queue.map(customer).join('') : '<p>Хүлээж буй хүн алга</p>'}${d.waiting.length > 3 ? `<a href="/admin/conversations?status=human">+${d.waiting.length - 3}</a>` : ''}</div>${P('support')}${P('sales')}</div></section>
+<section class="of-room of-e" aria-label="Үр дүн ба мэдлэг"><h2>Үр дүн ба мэдлэг</h2><div class="of-res">${results(d)}${shelf(d)}${P('analyst')}${P('kb')}</div></section>`;
+}
+
+// ---------- Sheets
+const two = (n) => String(n).padStart(2, '0');
+const DAYS = ['Ням', 'Даваа', 'Мягмар', 'Лхагва', 'Пүрэв', 'Баасан', 'Бямба'];
+/** What the approve button does for a local "YYYY-MM-DDTHH:MM" time. nowLocal is the office's own clock. */
+export function approveLabel(at, nowLocal) {
+  if (!at) return { text: 'Яг одоо нийтлэх', now: true, ok: true };
+  const a = Date.parse(`${at.slice(0, 16)}:00Z`); const n = Date.parse(`${nowLocal.slice(0, 16)}:00Z`);
+  if (Number.isNaN(a)) return { text: 'Цагаа шалгана уу', ok: false };
+  if (a - n < 10 * 60_000) return { text: 'Цаг нь өнгөрсөн', ok: false, hint: 'Нийтлэх цаг дор хаяж 10 минутын дараа байна. Шинэ цаг сонгоно уу.' };
+  const d = new Date(a);
+  return { text: `${DAYS[d.getUTCDay()]} ${d.getUTCMonth() + 1}/${d.getUTCDate()}, ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}-д товлох`, ok: true };
+}
+export const REASONS = ['Зураг таарахгүй', 'Текст засах', 'Баримт буруу', 'Цаг тохирохгүй'];
+
+export function postSheet(d, i, nowLocal) {
+  const p = d.posts[i];
+  const L = approveLabel(p.at, nowLocal);
+  const media = p.video ? `<video src="${esc(p.video)}" controls preload="metadata" playsinline></video>`
+    : p.images.map((u, k) => `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Постер ${k + 1}"></a>`).join('') || '<p class="of-mut">Зураггүй пост</p>';
+  const nav = d.posts.length > 1 ? `<span class="of-nav"><button type="button" data-a="post" data-v="${i - 1}"${i ? '' : ' disabled'} aria-label="Өмнөх пост">‹</button>${i + 1} / ${d.posts.length}<button type="button" data-a="post" data-v="${i + 1}"${i < d.posts.length - 1 ? '' : ' disabled'} aria-label="Дараагийн пост">›</button></span>` : '';
+  return `<div class="of-body"><h2 id="of-h">${esc(p.page)}${p.video ? ', reel' : ''} <span class="of-mut">#${Number(p.id)}</span></h2>${nav}
+<div class="of-post"><div class="of-media${p.images.length > 1 ? ' of-many' : ''}">${media}</div><div class="of-f">
+${p.notes ? `<p class="${p.warn ? 'of-warn' : 'of-crit'}"><b>Шүүмжлэгч${p.score === null ? '' : ` ${esc(p.score)}/10`}</b> ${esc(p.notes)}</p>` : p.score === null ? '' : `<p class="of-crit"><b>Шүүмжлэгч ${esc(p.score)}/10</b></p>`}
+<label>Текст<textarea id="of-cap" maxlength="5000" rows="7">${esc(p.caption)}</textarea></label>
+<label>Нийтлэх цаг, Улаанбаатар<input id="of-at" type="datetime-local" value="${esc(p.at)}"></label><p class="of-hint" id="of-hint">${esc(L.hint || '')}</p></div></div></div>
+<div class="of-act" id="of-act"><button type="button" data-a="no">Татгалзах</button><button type="button" class="of-go" id="of-ok" data-a="ok"${L.ok ? '' : ' disabled'}>${esc(L.text)}</button></div>
+<div class="of-act of-why" id="of-why" hidden><p>Юуг нь засах вэ? Агент үүнийг уншина.</p><div class="of-chips">${REASONS.map((r) => `<button type="button" data-a="why" aria-pressed="false">${esc(r)}</button>`).join('')}</div><input id="of-note" maxlength="500" aria-label="Татгалзах шалтгаан" placeholder="Өөр шалтгаан"><button type="button" data-a="nono">Буцах</button><button type="button" class="of-bad" data-a="reject">Татгалзах</button></div>
+<div class="of-act of-why" id="of-now" hidden><p>Хуваарьгүй тул Facebook дээр шууд, бүх хүнд харагдана.</p><button type="button" data-a="nono">Буцах</button><button type="button" class="of-go" data-a="now">Тийм, одоо нийтлэх</button></div>`;
+}
+
+export function agentSheet(d, key) {
+  const a = d.agents.find((x) => x.key === key);
+  if (!a) return '';
+  const items = d.proposals[key] || [];
+  const list = items.slice(0, 20).map((s) => `<li><b>${esc(s.title)}</b><p>${esc(s.body)}</p><div class="of-act2"><button type="button" data-a="sug" data-v="${Number(s.id)}" data-s="dismissed">Хэрэггүй</button>${s.lead ? '<a href="/admin/leads">Лид харах</a>' : ''}<button type="button" class="of-go" data-a="sug" data-v="${Number(s.id)}" data-s="done">Болсон</button></div></li>`).join('');
+  const asked = key === 'kb' && d.questions.length ? `<h3>Бот хариулж чадаагүй</h3><ul class="of-plain">${d.questions.slice(0, 6).map((q) => `<li>${esc(q)}</li>`).join('')}</ul><p><a href="/admin/questions">Асуултууд руу очих</a></p>` : '';
+  const HINT = { sales: 'Ноорог зурвас. Илгээх нь таны ажил, эндээс юу ч явахгүй.', kb: 'Ноорог хариулт. Мэдлэгт нэмэх нь хүний ажил.' };
+  return `<div class="of-body"><div class="of-who"><div class="of-mini">${person(LOOK[a.key], a.pose === 'hand' ? 'rest' : a.pose)}</div><div><h2 id="of-h">${esc(a.full)}</h2><p class="of-mut">${esc(a.role)}</p></div></div>
+<p><b>${esc(a.word)}</b>${a.ago ? `, ${esc(a.ago)} өмнө шинэчилсэн` : ''}</p>${a.line ? `<p>${esc(a.line)}</p>` : ''}${a.note ? `<p class="of-mut">${esc(a.note)}</p>` : ''}
+${items.length ? `<p class="of-mut">${HINT[key] || ''}</p><ul class="of-sug" data-agent="${esc(key)}">${list}</ul>` : ''}${asked}
+<p>7 хоногт ${Number(a.week)} ажил дууссан. <a href="/admin/office/${esc(a.key)}">Хийсэн ажил, тайлан</a></p></div>`;
+}
+
+export function waitSheet(d, id) {
+  const c = d.waiting.find((x) => x.id === Number(id));
+  if (!c) return '';
+  return `<div class="of-body"><div class="of-who"><div class="of-mini of-hd">${head(lookOf(c.id))}</div><div><h2 id="of-h">${esc(c.name)}</h2><p class="of-mut">${esc(c.waited)} хүлээсэн</p></div></div>
+<p class="${c.left && c.hours >= 6 ? 'of-crit' : 'of-warn'}">${c.left ? `Messenger-ээр хариулахад <b>${esc(c.left)}</b> үлдсэн.` : 'Хариулах 24 цаг дууссан. Утсаар холбогдох эсвэл дахин бичихийг хүлээнэ.'}</p>${c.text ? `<blockquote>${esc(c.text)}</blockquote>` : ''}</div>
+<div class="of-act"><a class="of-go" href="/admin/c/${Number(c.id)}">Чатыг нээх</a></div>`;
+}
+
+export function daySheet(d, date) {
+  const w = d.wall.find((x) => x.date === date);
+  if (!w) return '';
+  return `<div class="of-body"><h2 id="of-h">${esc(w.today ? 'Өнөөдөр' : `${DAYS[new Date(`${w.date}T00:00:00Z`).getUTCDay()]} ${w.date.slice(5).replace('-', '/')}`)}</h2><ul class="of-day">${w.items.map((x) => `<li><svg viewBox="0 0 40 50" aria-hidden="true">${pic(x, 0, 0, 40, 50)}</svg><div><b>${esc(x.time)}</b> ${esc(x.page || '')}<p>${esc(x.title || (x.reel ? 'Reel' : 'Пост'))}</p>${x.id ? `<a href="/admin/approvals?post=${Number(x.id)}">Постыг харах</a>` : ''}</div></li>`).join('')}</ul></div>`;
+}
+
+/** The morning report as pictures. Each slide: one drawing and one sentence. Empty slides are left out. */
+export function slides(d) {
+  const out = [];
+  const y = d.yesterday;
+  out.push([y.people ? `<div class="of-crowd">${Array.from({ length: Math.min(12, y.people) }, (_, i) => head(lookOf(i * 7 + 3))).join('')}</div>` : `<div class="of-crowd of-dim">${head(lookOf(3))}</div>`,
+    y.people ? `Өчигдөр ${y.people} хүн бичсэн${y.leads ? `, ${y.leads} нь лид болсон` : ', лид гараагүй'}` : 'Өчигдөр хэн ч бичээгүй']);
+  if (d.pending) out.push([`<div class="of-fan">${d.posts.slice(0, 4).map((p, i, a) => `<svg viewBox="0 0 40 50" style="transform:rotate(${(i - (a.length - 1) / 2) * 7}deg)">${pic(p, 0, 0, 40, 50)}</svg>`).join('')}</div><strong>${Number(d.pending)}</strong>`, d.owner ? 'пост таныг хүлээж байна' : 'пост эзэмшигчийг хүлээж байна']);
+  const c = d.waiting.find((x) => x.left);
+  if (c) out.push([`<svg class="of-one" viewBox="40 -24 60 112">${ring(c.hours)}<g transform="translate(0,4)">${face(lookOf(c.id))}</g></svg>`, `${c.name}: хариулахад ${c.left} үлдсэн`]);
+  const t = d.wall[0]?.items || [];
+  out.push([`<div class="of-today">${t.length ? t.slice(0, 3).map((x) => `<span><svg viewBox="0 0 40 50">${pic(x, 0, 0, 40, 50)}</svg>${esc(x.time)}</span>`).join('') : '<svg viewBox="0 0 40 50"><rect x="1" y="1" width="38" height="48" rx="3" fill="none" stroke="#8EA2C9" stroke-width="2" stroke-dasharray="4 4"/></svg>'}</div>`, t.length ? `Өнөөдөр ${t.length} пост` : 'Өнөөдөр пост алга']);
+  const asleep = d.agents.filter((a) => a.pose === 'sleep');
+  if (asleep.length) out.push([`<div class="of-nap">${asleep.slice(0, 3).map((a) => person(LOOK[a.key], 'sleep')).join('')}</div>`, `${asleep.map((a) => a.name).slice(0, 3).join(', ')} 7-оос дээш хоног чимээгүй`]);
+  return out;
+}
+export const storySheet = (list, i) => `<div class="of-bars" aria-hidden="true">${list.map((_, k) => `<i class="${k <= i ? 'of-on' : ''}"></i>`).join('')}</div><div class="of-pic" aria-live="polite"><div aria-hidden="true">${list[i][0]}</div><p id="of-h">${esc(list[i][1])}</p></div><div class="of-act"><button type="button" data-a="story" data-v="${i - 1}">${i ? 'Буцах' : 'Хаах'}</button><button type="button" class="of-go" data-a="story" data-v="${i + 1}">${i < list.length - 1 ? 'Дараах' : 'Болсон'}</button></div>`;

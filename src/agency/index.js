@@ -6,7 +6,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { pool, listPages } from '../db.js';
 import { config } from '../config.js';
 import { publishPost, publishReel, checkScheduleWindow, listPosts, postInsights, listScheduledOnMeta } from '../publish.js';
-import { publicUrl } from '../media.js';
+import { publicUrl, imageThumb } from '../media.js';
 import { botNotify, botStore } from '../bot/index.js';
 import { createDraftStore, createApprovals } from './drafts.js';
 import { createOfficeStore, AGENTS } from './office.js';
@@ -33,6 +33,23 @@ export async function savePoster(buf) {
 }
 
 export const officeStore = createOfficeStore(pool);
+
+// The office asks for these every few seconds, so answers are kept for a while. A failed call is not kept.
+function remember(fn, { ms, max = 200 }) {
+  const kept = new Map();
+  return (key) => {
+    const hit = kept.get(key);
+    if (hit && Date.now() - hit.at < ms) return hit.value;
+    const value = Promise.resolve(fn(key));
+    kept.delete(key);
+    kept.set(key, { at: Date.now(), value });
+    if (kept.size > max) kept.delete(kept.keys().next().value);
+    value.catch(() => { if (kept.get(key)?.value === value) kept.delete(key); });
+    return value;
+  };
+}
+export const officeScheduled = remember((pageId) => (BRAND_PAGE_IDS.has(pageId) ? listScheduledOnMeta(pageId) : []), { ms: 5 * 60_000 });
+export const officeThumb = remember((url) => imageThumb(url), { ms: 7 * 86_400_000 });
 
 // ---------- Operations agents: sales, analyst, kb and the manager's morning report ----------
 
