@@ -21,6 +21,8 @@ export const config = {
   fbAppSecret: process.env.FB_APP_SECRET || '',
   fbLoginConfigId: process.env.FB_LOGIN_CONFIG_ID || '', // optional: Facebook Login for Business config
   graphVersion: process.env.GRAPH_VERSION || 'v24.0',
+  // The Marketing API drops a version after about a year, sooner than the rest of Graph: v24.0 ended on 2026-10-06.
+  adsGraphVersion: process.env.ADS_GRAPH_VERSION || 'v26.0',
   defaultTz: process.env.DEFAULT_TZ_OFFSET || '+08:00', // Ulaanbaatar
   mediaDir: process.env.MEDIA_DIR || '/data/media',
   schedulerIntervalMs: Number(process.env.SCHEDULER_INTERVAL_MS || 60_000),

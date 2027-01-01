@@ -5,6 +5,7 @@ import { AGENTS, AGENT_STATUSES } from './office.js';
 import { criticWarns } from './drafts.js';
 import { isImprove } from './ops.js';
 import { exchanges } from './talk.js';
+import { BOOST_STATUSES } from './boosts.js';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -58,7 +59,7 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
   const today = local(now).slice(0, 10);
   const dayStart = Date.parse(`${today}T00:00:00Z`) - tz * MIN;
 
-  const [rows, done, pending, drafts, approved, pages, suggestions, reports, events, asked, leads, recent, yesterday, spent, handed, studies, messages, everyDraft, unseen, tasks] = await Promise.all([
+  const [rows, done, pending, drafts, approved, pages, suggestions, reports, events, asked, leads, recent, yesterday, spent, handed, studies, messages, everyDraft, unseen, tasks, money] = await Promise.all([
     get('agents', () => agency.office.list(), []),
     get('done', () => agency.office.doneCounts?.(), {}),
     get('pending', () => agency.drafts.countPending(), 0),
@@ -79,6 +80,7 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
     get('talk', () => agency.drafts.list({ limit: 100 }), []),
     owner ? get('chats', () => agency.chatStore?.unseen(), {}) : {},
     owner ? get('tasks', () => agency.tasks?.list({ open: true }), []) : [],
+    owner ? get('boosts', () => agency.boosts?.view(), null) : null,
   ]);
   const pageName = new Map(pages.map((p) => [p.id, p.name]));
   const scheduled = (await Promise.all(pages.map((p) => get('scheduled', async () => (await agency.scheduled?.(p.id) || []).map((s) => ({ ...s, page_id: p.id })), [])))).flat();
@@ -122,17 +124,31 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
   const mine = (key) => suggestions.filter((s) => s.agent === key && !isImprove(s)).map((s) => ({ id: s.id, title: s.title, body: s.body, lead: !!s.ref?.startsWith('lead:') }));
   const proposals = { sales: mine('sales'), kb: mine('kb') };
 
+  // ---------- Boosts: the owner's alone, they are about money
+  const when = (x) => (x ? local(x).slice(5, 16).replace('-', '/').replace('T', ' ') : '');
+  const boostRow = (b) => ({
+    id: b.id, rev: b.rev, page: b.page_name, text: b.post_text, url: /^https:\/\//.test(b.post_url || '') ? b.post_url : '', image: /^(https:\/\/|data:image\/)/.test(b.post_image || '') ? b.post_image : '',
+    reason: b.reason || '', cents: b.budget_cents, days: b.days, ageMin: b.age_min, ageMax: b.age_max, status: b.status, word: BOOST_STATUSES[b.status] || b.status,
+    ends: when(b.end_at), spend: b.spend_cents, reach: b.reach, chats: b.chats, delivery: b.delivery || '', read: when(b.synced_at), error: b.error || '',
+  });
+  const boostsIn = (...st) => (money?.rows || []).filter((b) => st.includes(b.status)).map(boostRow);
+  const boosts = money && {
+    missing: money.missing, most: money.limits?.boostCents ?? null, month: money.limits?.monthCents ?? null, used: money.usedCents, soon: !!money.link?.soon,
+    pending: boostsIn('pending'), running: boostsIn('starting', 'running', 'unknown'), past: boostsIn('stopped', 'finished', 'declined', 'failed').slice(0, 5),
+  };
+
   // ---------- Agents
   // Studies and improvements quote posts, so their text is the owner's, like the posts. Everyone sees that they exist.
   const studyOf = new Map();
   for (const s of studies) if (!studyOf.has(s.agent)) studyOf.set(s.agent, s);
   const ideaOf = new Map(suggestions.filter(isImprove).map((s) => [s.agent, s]));
   const by = new Map(rows.map((x) => [x.agent, x]));
-  const needs = { manager: owner ? pending : 0, sales: proposals.sales.length, kb: proposals.kb.length || events.length };
+  const needs = { manager: owner ? pending : 0, sales: proposals.sales.length, kb: proposals.kb.length || events.length, analyst: boosts?.pending.length || 0 };
   const lines = {
     manager: pending ? `${pending} пост ${owner ? 'таны' : 'эзэмшигчийн'} шийдвэр хүлээж байна` : '',
     sales: proposals.sales.length ? `${proposals.sales.length} лидийг дагах санал` : '',
     kb: proposals.kb.length ? `${proposals.kb.length} мэдлэг нэмэх санал` : events.length ? `Бот ${events.length} асуултад хариулж чадаагүй` : '',
+    analyst: boosts?.pending.length ? `${boosts.pending.length} бүүстийн санал таны шийдвэр хүлээж байна` : '',
   };
   const agents = AGENTS.map((a) => {
     const row = by.get(a.key);
@@ -186,7 +202,7 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
     hands: agents.filter((a) => a.pose === 'hand').length, ideas: agents.filter((a) => a.pose === 'idea').length, agents, talk, pending, posts, wall,
     waiting: waiting.slice(0, 12), talking, proposals, questions: events.slice(0, 20).map((e) => String(e.question || '').slice(0, 200)),
     budget: dailyCostUsd > 0 ? Math.max(0, Math.round(100 - (spent / dailyCostUsd) * 100)) : null,
-    results,
+    results, boosts,
     yesterday: { people: yesterday.active_conversations || 0, leads: yesterday.leads || 0 },
   };
 }

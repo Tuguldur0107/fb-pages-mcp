@@ -20,6 +20,7 @@ import { DRAFT_STATUSES, criticWarns } from './agency/drafts.js';
 import { questionRef, isImprove } from './agency/ops.js';
 import { ChatError } from './agency/chat.js';
 import { buildOffice } from './agency/office-data.js';
+import { BoostError, BOOST_STATUSES, usd } from './agency/boosts.js';
 import { scene, handsLine } from './admin/office/office-scene.js';
 
 export { barChart } from './admin/ui.js';
@@ -71,7 +72,7 @@ function lastDays(n, tzMin) {
  *         fbLogin: { appId, graphVersion, exchange(code, redirectUri), me(token) } | null, publicBase }
  */
 export function createAdminRouter(deps) {
-  const { secret, sessionKey, store, messenger, actions, settings, notify, listPages, agency = null, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0, fbLogin = null, publicBase = '', appHooks = null } = deps;
+  const { secret, sessionKey, store, messenger, actions, settings, notify, listPages, agency = null, appId = '', tzOffsetMinutes = 480, dailyCostUsd = 0, fbLogin = null, publicBase = '', appHooks = null, adsLogin = null } = deps;
   const brandOf = deps.brandForPage || brandForPage;
   const r = express.Router();
   const t = (x) => fmtTime(x, tzOffsetMinutes);
@@ -267,13 +268,14 @@ export function createAdminRouter(deps) {
   // Owner-only areas: settings, pages, accounts, the audit log, deleting customer data.
   const ownerOnly = (req, res, next) => (req.user?.role === 'owner' ? next()
     : res.status(403).send(layout('Эрх хүрэлцэхгүй', `<div class="card">${empty(icon.help, 'Энэ хэсэг зөвхөн эзэмшигчид', 'Эрх хэрэгтэй бол эзэмшигчээс асууна уу.')}</div>`, { user: req.user })));
-  for (const path of ['/admin/approvals', '/admin/auto', '/admin/pages', '/admin/users', '/admin/audit', '/admin/notify', '/admin/files']) r.use(path, ownerOnly);
+  for (const path of ['/admin/approvals', '/admin/boosts', '/admin/office/boosts', '/admin/auto', '/admin/pages', '/admin/users', '/admin/audit', '/admin/notify', '/admin/files']) r.use(path, ownerOnly);
   r.use('/admin/c/:id/delete', ownerOnly);
   // A phone stays logged in for a month, so these also need a recent login.
   const freshLogin = (req, res, next) => (req.method !== 'POST' || res.locals.fresh ? next()
     : res.redirect(303, loginUrl({ again: '1', next: safeNext(pageOf(req)) })));
   r.use('/admin/c/:id/delete', freshLogin);
   r.use('/admin/users', freshLogin);
+  r.use('/admin/boosts', freshLogin); // spending limits and the connection to the ad account
 
   r.post('/admin/logout', async (req, res) => { await log(req, 'logout'); setCookie(res, '', 0); res.redirect(303, '/admin/login'); });
 
@@ -789,7 +791,7 @@ export function createAdminRouter(deps) {
   const ACTION_LABEL = {
     login: 'Нэвтэрсэн', logout: 'Гарсан', reply: 'Хариу бичсэн', pause: 'Ботыг зогсоосон', resume: 'Ботыг үргэлжлүүлсэн', delete_customer_data: 'Харилцагчийн өгөгдөл устгасан',
     lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', reopen_question: 'Асуултыг шийдээгүй болгосон', suggestion_done: 'Агентын санал хийсэн', suggestion_dismissed: 'Агентын санал хэрэггүй гэсэн', ops_run: 'Агент ажиллуулсан', agent_study: 'Агентаар судлуулсан', agent_task: 'Агентад ажил өгсөн', agent_task_cancel: 'Агентын ажлыг болиулсан', improve_done: 'Агентын сайжруулалтыг зөвшөөрсөн', improve_dismissed: 'Агентын сайжруулалтыг хаасан', improve_withdrawn: 'Сайжруулалтыг мөрдөхөө больсон', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
-    take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', app_feed_subscribe: 'Meta аппад коммент холбосон', file_upload: 'Файл оруулсан', draft_approve: 'Пост баталсан', draft_reject: 'Пост татгалзсан', file_delete: 'Файл устгасан', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
+    take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', app_feed_subscribe: 'Meta аппад коммент холбосон', file_upload: 'Файл оруулсан', draft_approve: 'Пост баталсан', draft_reject: 'Пост татгалзсан', boost_start: 'Бүүст эхлүүлсэн', boost_stop: 'Бүүст зогсоосон', boost_change: 'Бүүстийн санал өөрчилсөн', boost_decline: 'Бүүст татгалзсан', boost_limits: 'Бүүстийн хязгаар тавьсан', boost_account: 'Зарын данс сонгосон', boost_disconnect: 'Зарын эрх салгасан', file_delete: 'Файл устгасан', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
     fb_request: 'Facebook-ээр нэвтрэх хүсэлт илгээсэн', user_approve: 'Нэвтрэх хүсэлт баталсан', user_reject: 'Нэвтрэх хүсэлт татгалзсан',
   };
   r.get('/admin/audit', wrap(async (req, res) => {
@@ -862,6 +864,74 @@ export function createAdminRouter(deps) {
       <script type="application/json" id="of-data">${JSON.stringify(d).replace(/</g, '\\u003c')}</script>
       <script type="module" src="/admin/assets/office.js"></script>`,
     { active: 'office', sub: `<span id="of-sub">${handsLine(d)}</span>` });
+  }));
+
+  // ---------- Boosts. Starting one is here and nowhere else: the owner's press on the amounts the page showed.
+  const int = (v) => (/^\d{1,6}$/.test(String(v ?? '')) ? Number(v) : NaN);
+  const cents = (v) => (/^\d{1,4}([.,]\d{1,2})?$/.test(String(v ?? '').trim()) ? Math.round(Number(String(v).trim().replace(',', '.')) * 100) : NaN);
+  // A refusal the owner should read is said as it is; anything else is logged and said in general words.
+  const boostAnswer = (fn) => async (req, res) => {
+    if (!agency?.boosts) return res.status(404).json({ ok: false, message: 'Бүүст холбогдоогүй байна.' });
+    try { return res.json({ ok: true, message: await fn(req, int(req.params.id)) }); } catch (e) {
+      if (!(e instanceof BoostError)) console.error('[admin/boosts]', e.message);
+      return res.json({ ok: false, message: e instanceof BoostError ? e.message : 'Алдаа гарлаа. Дахин нээж төлөвийг нь шалгана уу.' });
+    }
+  };
+  const byOf = (req) => req.user?.name || '?';
+  r.post('/admin/office/boosts/suggest', boostAnswer(async (req) => { const b = await agency.boosts.suggest(); await log(req, 'boost_suggest', `boost ${b.id}`); return `Analyst #${b.id} саналыг ширээн дээр чинь тавилаа.`; }));
+  r.post('/admin/office/boosts/:id/change', boostAnswer(async (req, id) => {
+    const b = await agency.boosts.change(id, { rev: int(req.body.rev), budgetCents: cents(req.body.budget), days: int(req.body.days), ageMin: int(req.body.age_min), ageMax: int(req.body.age_max) });
+    await log(req, 'boost_change', `boost ${id}`, `${usd(b.budget_cents)}, ${b.days} days, ${b.age_min}-${b.age_max}`);
+    return 'Хадгаллаа. Шинэ дүнг нь хараад батална уу.';
+  }));
+  r.post('/admin/office/boosts/:id/approve', boostAnswer(async (req, id) => {
+    const v = { rev: int(req.body.rev), budgetCents: int(req.body.cents), days: int(req.body.days), by: byOf(req) };
+    await log(req, 'boost_start', `boost ${id}`, `pressed: up to ${usd(v.budgetCents)}, ${v.days} days`);
+    await agency.boosts.approve(id, v);
+    return `Бүүст эхэллээ: ${usd(v.budgetCents)} хүртэл, ${v.days} хоног. Meta зарыг эхлээд шалгана.`;
+  }));
+  r.post('/admin/office/boosts/:id/decline', boostAnswer(async (req, id) => { await agency.boosts.decline(id, { by: byOf(req) }); await log(req, 'boost_decline', `boost ${id}`); return 'Татгалзлаа. Юу ч эхлээгүй.'; }));
+  r.post('/admin/office/boosts/:id/stop', boostAnswer(async (req, id) => {
+    await log(req, 'boost_stop', `boost ${id}`);
+    const b = await agency.boosts.stop(id);
+    return `Зогслоо. Зарцуулсан: ${b.spend_cents === null ? 'Meta тооцоолж байна' : usd(b.spend_cents)}.`;
+  }));
+
+  // Limits, and the connection to the ad account.
+  r.get('/admin/boosts', wrap(async (req, res) => {
+    if (!agency?.boosts) return page(res, 'Бүүст', `<div class="card">${empty(icon.bolt, 'Бүүст тохируулаагүй байна')}</div>`, { active: 'office' });
+    const v = await agency.boosts.view(); const L = v.link;
+    const dollars = (c) => (c ? String(c / 100) : '');
+    const field = (name, label, c, hint) => `<label class="field"><span>${label}</span><input name="${name}" inputmode="decimal" value="${esc(dollars(c))}" placeholder="0" required><small>${hint}</small></label>`;
+    const pct = v.limits ? Math.min(100, 100 * v.usedCents / v.limits.monthCents) : 0;
+    const limits = `<div class="card"><h3>Зардлын хязгаар</h3>
+      ${v.limits ? `<div class="row"><span class="grow">Энэ сард</span><b>${usd(v.usedCents)} / ${usd(v.limits.monthCents)}</b></div><div class="meter${pct >= 80 ? ' warn' : ''}" style="margin:8px 0 14px"><span style="width:${pct.toFixed(1)}%"></span></div>` : '<p class="muted">Хоёр тоогоо тавих хүртэл ямар ч бүүст эхлэхгүй.</p>'}
+      <form method="post" action="/admin/boosts/limits" class="stack">${field('boost', 'Нэг бүүстэд хамгийн ихдээ, $', v.limits?.boostCents, 'Үүнээс том саналыг баталж болохгүй.')}${field('month', 'Нэг сард нийтдээ, $', v.limits?.monthCents, 'Явж байгаа бүүст бүтэн төсвөөрөө тооцогдоно. Ads Manager-аас өөрөө хийсэн зар орохгүй.')}<button>Хадгалах</button></form>
+      <p class="muted" style="margin-bottom:0">Хоёуланг нь 0 болговол бүүст унтарна. Meta татвар нэмдэг бол энэ дүнгээс гадуур суутгана.</p></div>`;
+    const choose = L?.alive && L.accounts.length ? `<form method="post" action="/admin/boosts/account" class="row"><select name="account" aria-label="Зарын данс" class="grow">${L.accounts.map((a) => `<option value="${esc(a.id)}"${a.id === L.account?.id ? ' selected' : ''}>${esc(a.name)} · ${esc(a.id)} · ${esc(a.currency)}</option>`).join('')}</select><button class="sec">${L.account ? 'Солих, шалгах' : 'Сонгох'}</button></form>` : '';
+    const connect = `<div class="card"><h3>Meta-гийн зарын данс</h3>
+      ${L ? `<p>${L.alive ? `<span class="pill good">Холбогдсон</span> ${esc(L.name)}${L.expiresAt ? `, ${esc(t(L.expiresAt).slice(0, 10))} хүртэл` : ''}` : '<span class="pill bad">Хугацаа дууссан</span>'}${L.account ? `<br>Данс: <b>${esc(L.account.name)}</b> (${esc(L.account.id)})` : ''}</p>${choose}` : `<ol style="padding-left:20px;margin-top:0"><li><a href="https://developers.facebook.com/apps/${esc(appId)}/use_cases/" target="_blank" rel="noopener">Meta-гийн апп</a> дээр <b>Add use cases</b> → <b>Create &amp; manage ads with Marketing API</b> → <b>Save</b>. Дараа нь түүний <b>Customize</b> дотроос <b>pages_manage_ads</b>-ийг <b>Add</b>.</li><li>Доорх товчоор нэвтэрнэ. Асуувал одоо холбоотой пэйжүүдээ <b>бүгдийг нь</b> сонгосон хэвээр үлдээнэ, эс бөгөөс ботын холболт тасарч магадгүй.</li><li>Зарын дансаа сонгоно.</li></ol>`}
+      ${adsLogin ? `<div class="row" style="margin-top:12px"><form method="post" action="/admin/boosts/connect" style="margin:0"><button${L?.alive ? ' class="sec"' : ''}>${L ? 'Дахин холбох' : 'Meta-гийн зарын эрх холбох'}</button></form>${L ? '<form method="post" action="/admin/boosts/disconnect" style="margin:0"><button class="sec">Салгах</button></form>' : ''}</div>` : '<p class="muted">FB_APP_ID, FB_APP_SECRET тохируулаагүй байна.</p>'}
+      <p class="muted" style="margin-bottom:0">Карт, цэнэглэлтийг зөвхөн Meta дээр өөрөө өөрчилнө. Энд картын мэдээлэл хадгалагдахгүй.</p></div>`;
+    const rows = v.rows.length ? `<div class="tbl rows"><table><tr><th>Бүүст</th><th>Төлөв</th><th class="num">Зарцуулсан</th><th class="num">Төсөв</th><th class="num">Чат</th></tr>${v.rows.map((b) => `<tr><td>#${b.id} ${esc(b.page_name)}: ${esc(b.post_text.split('\n')[0].slice(0, 70))}<div class="muted">${esc(t(b.decided_at || b.created_at))}${b.decided_by ? `, ${esc(b.decided_by)}` : ''}${b.error ? `. ${esc(b.error)}` : ''}</div></td><td>${esc(BOOST_STATUSES[b.status] || b.status)}</td><td class="num">${b.spend_cents === null ? '' : usd(b.spend_cents)}</td><td class="num">${usd(b.budget_cents)}</td><td class="num">${b.chats ?? ''}</td></tr>`).join('')}</table></div>` : empty(icon.bolt, 'Бүүст хараахан алга');
+    return page(res, 'Бүүстийн тохиргоо', `<div class="stack"><a class="muted" href="/admin/office">← Оффис</a>${flash(req.query)}<div class="flash ${v.missing.length ? 'err' : 'ok'}">${v.missing.length ? `Бүүст унтраалттай. ${esc(v.missing.join('. '))}.` : 'Бүүст бэлэн. Санал бүрийг оффисоосоо өөрөө батална.'}</div><div class="cols">${limits}${connect}</div><div class="card"><h3>Түүх</h3>${rows}</div></div>`, { active: 'office', sub: 'Зарын данс, зардлын хязгаар' });
+  }));
+  const boostForm = (fn) => wrap(async (req, res) => {
+    if (!agency?.boosts) return res.status(404).send('Not found');
+    try { return back(res, '/admin/boosts', 'ok', await fn(req)); } catch (e) { if (!(e instanceof BoostError)) throw e; return back(res, '/admin/boosts', 'err', e.message); }
+  });
+  r.post('/admin/boosts/limits', boostForm(async (req) => {
+    const v = await agency.boosts.setLimits({ boostCents: cents(req.body.boost), monthCents: cents(req.body.month) });
+    await log(req, 'boost_limits', null, v ? `one ${usd(v.boostCents)}, month ${usd(v.monthCents)}` : 'off');
+    return v ? `Хязгаар: нэг бүүст ${usd(v.boostCents)}, сард ${usd(v.monthCents)}.` : 'Бүүстийг унтраалаа.';
+  }));
+  r.post('/admin/boosts/account', boostForm(async (req) => { const a = await agency.boosts.chooseAccount(String(req.body.account || '')); await log(req, 'boost_account', a.id, a.name); return `${a.name} дансыг сонголоо. Meta холболтыг зөвшөөрч байна.`; }));
+  r.post('/admin/boosts/disconnect', boostForm(async (req) => { await agency.boosts.disconnect(); await log(req, 'boost_disconnect'); return 'Салгалаа.'; }));
+  r.post('/admin/boosts/connect', wrap(async (req, res) => {
+    if (!adsLogin) return back(res, '/admin/boosts', 'err', 'Meta апп тохируулаагүй байна.');
+    const { url, cookie } = adsLogin(baseOf(req));
+    res.append('Set-Cookie', cookie);
+    return res.redirect(303, url);
   }));
 
   // The same as a plain list, with the last changes.

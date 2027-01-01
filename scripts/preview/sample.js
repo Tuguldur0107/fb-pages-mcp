@@ -1,7 +1,37 @@
 // Made-up data for looking at the dashboard without a database, Meta or Telegram. Nothing here is a real
 // person, company or post, and nothing is sent: approvals and replies only change this copy in memory.
+import { createBoosts } from '../../src/agency/boosts.js';
+
 const M = 60_000; const H = 60 * M; const D = 24 * H;
 const poster = (bg, a, b) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350"><rect width="1080" height="1350" fill="${bg}"/><text x="80" y="520" font-family="sans-serif" font-size="110" font-weight="800" fill="#fff">${a}</text><text x="80" y="660" font-family="sans-serif" font-size="70" fill="#F0913A">${b}</text></svg>`)}`;
+
+/** The boost table in memory, with the rules the real one keeps in SQL (src/agency/boosts.js). */
+export function memoryBoostStore(rows = []) {
+  const SP = ['starting', 'running', 'unknown']; const open = ['pending', ...SP];
+  const find = (id) => rows.find((r) => r.id === id);
+  const copy = (r) => (r ? { ...r } : null);
+  const used = () => rows.reduce((s, r) => s + (SP.includes(r.status) ? r.budget_cents : ['stopped', 'finished'].includes(r.status) ? r.spend_cents ?? r.budget_cents : 0), 0);
+  return {
+    rows,
+    async add(b) {
+      if (rows.some((r) => r.post_id === b.post.id && open.includes(r.status))) return null;
+      const r = { id: Math.max(0, ...rows.map((x) => x.id)) + 1, page_id: b.pageId, page_name: b.pageName, post_id: b.post.id, promote_id: b.post.promoteId, post_text: b.post.text, post_url: b.post.url, post_image: b.post.image, goal: b.goal, reason: b.reason, proposed_by: b.by, budget_cents: b.budgetCents, days: b.days, country: 'MN', age_min: b.ageMin, age_max: b.ageMax, rev: 1, status: 'pending', decided_by: null, decided_at: null, end_at: null, stopped_at: null, ad_account: null, campaign_id: null, adset_id: null, ad_id: null, spend_cents: null, reach: null, chats: null, delivery: null, synced_at: null, error: null, created_at: new Date(), updated_at: new Date() };
+      rows.unshift(r); return copy(r);
+    },
+    async get(id) { return copy(find(id)); },
+    async list({ statuses = null, limit = 50 } = {}) { return rows.filter((r) => !statuses || statuses.includes(r.status)).slice(0, limit).map(copy); },
+    async change(id, rev, v) { const r = find(id); if (r?.status !== 'pending' || r.rev !== rev) return null; return copy(Object.assign(r, { budget_cents: v.budgetCents, days: v.days, age_min: v.ageMin, age_max: v.ageMax, rev: rev + 1 })); },
+    async decline(id, by) { const r = find(id); if (r?.status !== 'pending') return false; Object.assign(r, { status: 'declined', decided_by: by, decided_at: new Date() }); return true; },
+    async monthSum() { return used(); },
+    async claim(id, c) {
+      const r = find(id);
+      if (used() + c.budgetCents > c.monthCents) return { over: used() };
+      if (r?.status !== 'pending' || r.rev !== c.rev || r.budget_cents !== c.budgetCents || r.days !== c.days) return { row: null };
+      return { row: copy(Object.assign(r, { status: 'starting', decided_by: c.by, decided_at: c.now, ad_account: c.account, end_at: c.endAt, updated_at: new Date() })) };
+    },
+    async set(id, v, from = null) { const r = find(id); if (!r || (from && !from.includes(r.status))) return false; Object.assign(r, v); return true; },
+  };
+}
 
 export function sampleDeps({ now = Date.now(), tz = 480, wait = 0 } = {}) {
   const ago = (x) => new Date(now - x);
@@ -103,11 +133,33 @@ export function sampleDeps({ now = Date.now(), tz = 480, wait = 0 } = {}) {
     await chatStore.add({ agent, role: 'agent', text: reply }); calls.push(['chat', agent, text]);
     return { reply, started };
   }
+  // Boosts: the real rules with a pretend Meta. Nothing is bought.
+  const ads = {
+    async permissions() { return ['ads_management', 'pages_manage_ads']; }, async accounts() { return [{ id: '100200300', name: 'Жишээ зарын данс', currency: 'USD', status: 1 }]; },
+    async account(_, id) { return { id, name: 'Жишээ зарын данс', currency: 'USD', status: 1 }; }, async tryOut() {},
+    async create(_, b, onCampaign) { await new Promise((ok) => { setTimeout(ok, wait); }); await onCampaign(`c${b.id}`); calls.push(['boost create', b]); return { campaignId: `c${b.id}`, adsetId: `s${b.id}`, adId: `a${b.id}` }; },
+    async activate(_, c) { calls.push(['boost activate', c]); }, async pause(_, c) { calls.push(['boost pause', c]); }, async remove(_, c) { calls.push(['boost remove', c]); },
+    async campaignStatus() { return 'ACTIVE'; }, async results() { return { spendCents: 412, reach: 640, chats: 5, delivery: 'ACTIVE' }; },
+  };
+  const live = [['103_1', 'Тооллого дууслаа. 12 минутад 3,400 бараа.\n\nТанай дэлгүүрт хэрхэн ажиллахыг үзэх үү? Messenger-ээр бичээрэй.', poster('#14223B', 'Дууслаа', '12 минут')], ['103_2', 'Өмнөх долоо хоногийн пост', poster('#6B4A1E', 'Кейс', '5 салбар')], ['103_8', 'Гар уншигч, 2,500 шошготой Эхлэл багц.', poster('#2F6E55', 'Эхлэл', 'багц')], ['131_4', 'Оны эцсийн хаалтаа 4 алхмаар.', poster('#25506B', 'Оны хаалт', '4 алхам')]]
+    .map(([id, text, image]) => ({ id, promoteId: id, text, image, url: 'https://www.facebook.com/', published: true, eligible: true }));
+  const boostStore = memoryBoostStore();
+  settings.set('ads_link', { token: 'sample-token', name: 'Жишээ Эзэмшигч', expiresAt: now + 55 * D, accounts: [{ id: '100200300', name: 'Жишээ зарын данс', currency: 'USD', status: 1 }], account: { id: '100200300', name: 'Жишээ зарын данс', currency: 'USD', status: 1 } });
+  settings.set('boost_limits', { boostCents: 1500, monthCents: 4000 });
+  const boosts = createBoosts({
+    boosts: boostStore, ads, settings: store, encrypt: (x) => x, decrypt: (x) => x, tzOffsetMinutes: tz, notify: { async send(text) { calls.push(['telegram', text]); return true; } }, pages: async () => pages.map((p) => ({ ...p, brand: brand(p.id) })), kb: async () => 'Жишээ мэдлэг',
+    async post(_, id) { const p = live.find((x) => x.id === id); if (!p) throw new Error('Unsupported get request'); return { ...p }; },
+    async posts(id) { return live.filter((p) => p.id.startsWith(id)).map((p) => ({ id: p.id, message: p.text, created_time: ago(3 * D).toISOString(), views: 390, reactions: 12, comments: 3, shares: 1 })); },
+    llm: { async json() { return { index: 0, reason: 'Үнэ, хэнд хэрэгтэйг нь ойлгомжтой хэлсэн, 390 үзэлттэй.' }; } },
+  });
+  const line = (id, post, v) => { const p = live.find((x) => x.id === post); boostStore.rows.unshift({ id, page_id: post.split('_')[0], page_name: pages.find((x) => post.startsWith(x.id)).name, post_id: p.id, promote_id: p.id, post_text: p.text, post_url: p.url, post_image: p.image, goal: 'messages', reason: '', proposed_by: 'analyst', budget_cents: 1000, days: 5, country: 'MN', age_min: 18, age_max: 65, rev: 1, status: 'pending', decided_by: null, decided_at: null, end_at: null, stopped_at: null, campaign_id: null, ad_id: null, spend_cents: null, reach: null, chats: null, delivery: null, synced_at: null, error: null, created_at: ago(H), updated_at: ago(H), ...v }); };
+  line(1, '131_4', { status: 'running', decided_by: 'Эзэмшигч', decided_at: ago(D), end_at: new Date(now + 4 * D), campaign_id: 'c1', adset_id: 's1', ad_id: 'a1', spend_cents: 320, reach: 512, chats: 4, delivery: 'ACTIVE', synced_at: ago(6 * M) });
+  line(2, '103_1', { reason: 'Тооллогын хугацааг тодорхой хэлсэн, 630 үзэлттэй хамгийн сайн пост.' });
   return {
-    calls, rows, talks, jobs,
+    calls, rows, talks, jobs, boostStore, boostPosts: live, ads,
     deps: {
       secret: 'sample-only', sessionKey: 'k'.repeat(32), store, messenger, appId: '111', tzOffsetMinutes: tz, dailyCostUsd: 5, listPages: async () => pages,
-      brandForPage: (id) => (id === '103' ? { priceOffer: true } : null), fbLogin: { appId: '111', graphVersion: 'v24.0' },
+      brandForPage: (id) => (id === '103' ? { priceOffer: true } : null), fbLogin: { appId: '111', graphVersion: 'v24.0' }, adsLogin: () => ({ url: 'https://www.facebook.com/sample', cookie: 'ads_state=x; Path=/auth' }),
       notify: { async diagnose() { return { configured: true, bot: '@sample', chatId: '-100', chat: { title: 'Жишээ групп', type: 'group' } }; }, lastResult: () => ({ ok: true, at: ago(H) }), async send(text) { calls.push(['telegram', text]); return true; } },
       agency: {
         drafts, approvals,
@@ -120,7 +172,7 @@ export function sampleDeps({ now = Date.now(), tz = 480, wait = 0 } = {}) {
         },
         runOps: {},
         talk: { async list() { return [{ id: 1, from_agent: 'critic', to_agent: 'composer', text: '#32: барааны тоог зурагтай тулгаад дахин өгөөрэй', draft_id: 32, created_at: ago(7 * H) }]; } },
-        chat, chatStore, tasks,
+        chat, chatStore, tasks, boosts,
         studyStore: { async list() { return studies; } },
         async study(agent) { const x = { id: studies.length + 1, agent, status: 'done', topic: 'Жишээ судалгаа', finding: 'Сүүлийн 5 постын 3 нь ижил уриалгаар төгссөн.', to_agent: 'strategist', created_at: new Date(), finished_at: new Date() }; studies.unshift(x); suggestions.push({ id: 50 + studies.length, agent, kind: 'improve', ref: `improve:${agent}`, title: 'Дараагийн постод өөр уриалга турш.', body: x.finding, status: 'pending', created_at: new Date() }); calls.push(['study', agent]); return { ...x, proposal: 'x' }; },
         async scheduled(id) { return id === '103' ? [{ id: '103_77', message: 'Business Suite-ээс товлосон пост', scheduled_publish_time: at(4, 12) / 1000 }] : []; },

@@ -12,7 +12,8 @@ import { BRAND_KITS, brandKitForPage, PRODUCTS, PRODUCT_DIR } from './brandkit.j
 import { DRAFT_STATUSES } from './drafts.js';
 import { AGENT_KEYS, AGENT_STATUSES } from './office.js';
 import { isImprove } from './ops.js';
-import { approvals, draftStore, officeStore, savePoster, opsStore, opsAgents, talkStore, studyStore, taskStore, chatStore } from './index.js';
+import { approvals, draftStore, officeStore, savePoster, opsStore, opsAgents, talkStore, studyStore, taskStore, chatStore, boosts } from './index.js';
+import { MAX_DAYS, usd } from './boosts.js';
 import { buildBoard, draftDetail, mediaReader } from './board.js';
 import { videoFrames, previewVideo } from '../media.js';
 import { createAutolog } from './autolog.js';
@@ -223,6 +224,36 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
     if (!wish || !(await taskStore.finish(a.id, { status: 'done', result: a.note, draftId: a.draft_id ?? null }))) throw new Error(`No open wish #${a.id}`);
     await chatStore.add({ agent: wish.asked_in || wish.agent, role: 'agent', text: a.note, draftId: a.draft_id ?? null });
     return { ok: true };
+  }));
+
+  server.registerTool('propose_boost', {
+    title: 'Propose a paid boost to the owner',
+    description: 'Puts one published Chipmo or Entry post on the owner\'s desk in /admin/office as a proposed paid boost (goal: people write on Messenger) and sends a Telegram alert. It starts nothing and spends nothing: only the owner can approve, change, decline or stop a boost, in the office. There is no tool for that; never tell anyone a boost runs because it was proposed. Do not propose greetings, puzzles, past events or posts with old prices.',
+    inputSchema: {
+      page: z.string().describe('Page id or name'),
+      post_id: z.string().regex(/^[0-9_]{5,80}$/).describe('Id from list_posts'),
+      budget_usd: z.number().min(1).max(1000).describe('For the whole boost: the most it may cost'),
+      days: z.number().int().min(1).max(MAX_DAYS),
+      age_min: z.number().int().min(18).max(65).optional(),
+      age_max: z.number().int().min(18).max(65).optional(),
+      reason: z.string().min(1).max(400).describe('Why this post, in Mongolian, one or two sentences with real numbers only'),
+    },
+    annotations: { destructiveHint: false, openWorldHint: true },
+  }, wrap(async (a) => {
+    const [p] = await resolvePages([a.page]);
+    const b = await boosts.propose({ pageId: p.id, postId: a.post_id, budgetCents: Math.round(a.budget_usd * 100), days: a.days, ageMin: a.age_min, ageMax: a.age_max, reason: a.reason, by: 'analyst' });
+    return { boost_id: b.id, status: b.status, most_it_can_cost: usd(b.budget_cents), days: b.days, review_at: `${config.baseUrl}/admin/office`, note: 'Waiting for the owner. Nothing started.' };
+  }));
+
+  server.registerTool('list_boosts', {
+    title: 'List boosts',
+    description: 'Read-only: proposed, running and past boosts with what they spent and how many chats they started, the owner\'s limits, and what is still missing before one can start.',
+    inputSchema: {},
+    annotations: { readOnlyHint: true },
+  }, wrap(async () => {
+    const v = await boosts.view();
+    return { limits: v.limits && { one_boost: usd(v.limits.boostCents), month: usd(v.limits.monthCents) }, used_this_month: usd(v.usedCents), missing: v.missing,
+      boosts: v.rows.slice(0, 20).map((b) => ({ id: b.id, page: b.page_name, post_id: b.post_id, text: b.post_text.slice(0, 120), status: b.status, budget: usd(b.budget_cents), days: b.days, spent: b.spend_cents === null ? null : usd(b.spend_cents), reach: b.reach, chats: b.chats, ends: b.end_at, error: b.error })) };
   }));
 
   server.registerTool('run_ops_agent', {

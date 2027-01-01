@@ -119,6 +119,12 @@ export async function listPosts(pageId, { limit = 10 } = {}) {
   }));
 }
 
+/** One published post as a boost needs it: its whole text, and the id Meta promotes it by. */
+export async function postForBoost(pageId, postId) {
+  const p = await gget(postId, await getPageToken(pageId), { fields: 'id,message,permalink_url,full_picture,is_published,is_eligible_for_promotion,promotable_id' });
+  return { id: p.id, promoteId: p.promotable_id || p.id, text: p.message || '', url: p.permalink_url || null, image: p.full_picture || null, published: p.is_published !== false, eligible: p.is_eligible_for_promotion };
+}
+
 export async function listScheduledOnMeta(pageId) {
   const token = await getPageToken(pageId);
   const r = await gget(`${pageId}/scheduled_posts`, token, {

@@ -252,6 +252,7 @@ export function createOpsAgents(deps) {
     await deps.ops.addReport({ agent: 'analyst', periodStart: start, periodEnd: end, data: { pages: out, countFrom: from }, text });
     await deps.notify.send(text);
     await status('analyst', 'done', `Долоо хоногийн тайлан: ${out.reduce((s, r) => s + r.posts, 0)} пост шинжилсэн`);
+    await deps.boostIdea?.(); // at most a proposal on the owner's desk
     return { pages: out, insight };
   }
 

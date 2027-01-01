@@ -132,8 +132,50 @@ export function scene(d) {
 <section class="of-room of-b" aria-label="Контент студи"><h2>Контент студи</h2><div class="of-six">${['strategist', 'copywriter', 'designer', 'composer', 'critic', 'video'].map(P).join('')}</div></section>
 <section class="of-room of-c" aria-label="Харилцагчийн танхим"><div><h2>Харилцагчийн танхим</h2><p class="of-bub">${d.talking ? `<span aria-hidden="true">${Array.from({ length: Math.min(5, d.talking) }, (_, i) => `<i>${head(lookOf(i + 2))}</i>`).join('')}</span>Бот сүүлийн цагт ${Number(d.talking)} хүнтэй ярьсан` : 'Бот сүүлийн цагт чатлаагүй'}</p></div>
 <div class="of-row of-hall"><div class="of-q">${queue.length ? queue.map(customer).join('') : '<p>Хүлээж буй хүн алга</p>'}${d.waiting.length > 3 ? `<a href="/admin/conversations?status=human">+${d.waiting.length - 3}</a>` : ''}</div>${P('support')}${P('sales')}</div></section>
-<section class="of-room of-e" aria-label="Үр дүн ба мэдлэг"><h2>Үр дүн ба мэдлэг</h2><div class="of-res">${results(d)}${shelf(d)}${P('analyst')}${P('kb')}</div></section>
+<section class="of-room of-e" aria-label="Үр дүн ба мэдлэг"><div class="of-row of-eh"><h2>Үр дүн ба мэдлэг</h2>${boostSign(d)}</div><div class="of-res">${results(d)}${shelf(d)}${P('analyst')}${P('kb')}</div></section>
 ${talkCard(d)}`;
+}
+
+// ---------- Boosts: paid promotion. The sign in the room says where it stands; the sheet is where it is decided.
+export const usd = (cents) => `$${(Number(cents || 0) / 100).toFixed(2).replace(/\.00$/, '')}`;
+const HORN = '<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4l3 .6V9.4zM7.5 9.2v5.6L19 19V5z" fill="#F0913A"/><path d="M8.5 15.5l1 4.5h3l-1-3.6" fill="none" stroke="#F0913A" stroke-width="2" stroke-linejoin="round"/></svg>';
+function boostSign(d) {
+  const b = d.boosts; if (!b) return '';
+  const cents = b.running.reduce((s, x) => s + (x.spend || 0), 0); const most = b.running.reduce((s, x) => s + x.cents, 0);
+  const word = b.pending.length ? `${b.pending.length} санал` : b.running.length ? `${usd(cents)} / ${usd(most)}` : b.missing.length ? 'унтраалттай' : 'чөлөөтэй';
+  return `<button type="button" class="of-horn${b.pending.length ? ' of-call' : ''}" data-a="boosts" aria-haspopup="dialog" aria-label="Бүүст: ${esc(word)}">${HORN}<span>Бүүст<b>${esc(word)}</b></span></button>`;
+}
+
+/** What the owner is about to pay for, in full: nothing of it is left to another page. */
+const boostFacts = (x) => `<dl class="of-facts"><div><dt>Хамгийн ихдээ</dt><dd class="of-big">${usd(x.cents)}</dd></div><div><dt>Хугацаа</dt><dd>${Number(x.days)} хоног</dd></div><div><dt>Зорилго</dt><dd>Messenger-ээр бичүүлэх</dd></div><div><dt>Хэнд</dt><dd>Монгол, ${Number(x.ageMin)}-${Number(x.ageMax)}${x.ageMax === 65 ? '+' : ''} нас</dd></div></dl>`;
+const boostPost = (x) => `<div class="of-bp">${x.image ? `<img src="${esc(x.image)}" alt="" referrerpolicy="no-referrer">` : ''}<div><b>${esc(x.page)}</b><p>${esc(x.text.length > 260 ? `${x.text.slice(0, 258).trimEnd()}…` : x.text)}</p>${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">Постыг Facebook дээр нээх</a>` : ''}</div></div>`;
+function boostAsk(d, x) {
+  const b = d.boosts; const left = b.month === null ? null : Math.max(0, b.month - b.used);
+  const no = b.missing.length ? `${b.missing.join('. ')}.` : x.cents > b.most ? `Таны нэг бүүстийн хязгаар ${usd(b.most)}. Төсвийг багасгана уу.` : x.cents > left ? `Энэ сард ${usd(left)} үлдсэн. Төсвийг багасгана уу.` : '';
+  const num = (name, label, v, min, max, step = 1) => `<label>${label}<input name="${name}" type="number" inputmode="decimal" min="${min}" max="${max}" step="${step}" value="${esc(v)}"></label>`;
+  return `<li data-boost="${Number(x.id)}">${boostPost(x)}${x.reason ? `<p class="of-crit"><b>Analyst:</b> ${esc(x.reason)}</p>` : ''}${boostFacts(x)}
+${no ? `<p class="of-warn">${esc(no)}${b.missing.length ? ' <a href="/admin/boosts">Тохируулах</a>' : ''}</p>` : ''}
+<div class="of-act2" data-p="main"><button type="button" data-a="bno" data-v="${Number(x.id)}">Татгалзах</button><button type="button" data-a="bpanel" data-v="edit">Өөрчлөх</button><button type="button" class="of-go" data-a="bpanel" data-v="sure"${no ? ' disabled' : ''}>Батлах</button></div>
+<div class="of-act2 of-wrap" data-p="sure" hidden><p>Таны картаас ${usd(x.cents)} хүртэл зарцуулна. ${Number(x.days)} хоногийн дараа өөрөө зогсоно, хүссэн үедээ эндээс зогсоож болно.</p><button type="button" data-a="bpanel" data-v="main">Буцах</button><button type="button" class="of-go" data-a="bok" data-v="${Number(x.id)}" data-rev="${Number(x.rev)}" data-cents="${Number(x.cents)}" data-days="${Number(x.days)}">Тийм, ${usd(x.cents)} хүртэл</button></div>
+<form class="of-bf" data-p="edit" data-v="${Number(x.id)}" data-rev="${Number(x.rev)}" hidden>${num('budget', 'Нийт төсөв, $', x.cents / 100, 1, 1000, 0.01)}${num('days', 'Хоног', x.days, 1, 14)}${num('age_min', 'Нас, доод', x.ageMin, 18, 65)}${num('age_max', 'Нас, дээд', x.ageMax, 18, 65)}<div class="of-act2"><button type="button" data-a="bpanel" data-v="main">Буцах</button><button type="submit" class="of-go">Хадгалах</button></div></form></li>`;
+}
+function boostRun(x) {
+  const pct = Math.min(100, Math.round(100 * (x.spend || 0) / x.cents));
+  const say = x.delivery === 'DISAPPROVED' ? '<p class="of-warn">Meta зарыг зөвшөөрөөгүй. Шалтгааныг Ads Manager дээрээс харна.</p>' : ['PENDING_REVIEW', 'IN_PROCESS'].includes(x.delivery) ? '<p class="of-crit">Meta зарыг шалгаж байна. Зөвшөөрсний дараа хүмүүст харагдана.</p>' : '';
+  return `<li data-boost="${Number(x.id)}">${boostPost(x)}<p><b>${esc(x.word)}</b>${x.ends ? `, ${esc(x.ends)} хүртэл` : ''}</p>${say}${x.status === 'unknown' ? '<p class="of-warn">Эхэлсэн эсэхийг Meta хараахан баталгаажуулаагүй.</p>' : ''}
+<p class="of-spent"><strong>${x.spend === null ? '…' : usd(x.spend)}</strong> / ${usd(x.cents)} зарцуулсан</p><i class="of-meter"><i style="width:${pct}%"></i></i>
+<p>${x.read ? `${Number(x.reach || 0)} хүнд хүрсэн, ${Number(x.chats || 0)} чат эхэлсэн. <span class="of-mut">${esc(x.read)}-д Meta-гаас уншсан</span>` : '<span class="of-mut">Үр дүн 10 минут тутам шинэчлэгдэнэ.</span>'}</p>
+${x.status === 'starting' ? '' : `<div class="of-act2" data-p="main"><button type="button" data-a="bpanel" data-v="halt">Зогсоох</button></div><div class="of-act2 of-wrap" data-p="halt" hidden><p>Зогсоовол дахин үргэлжлүүлэхгүй. Дахин явуулахад шинэ санал, шинэ зөвшөөрөл хэрэгтэй.</p><button type="button" data-a="bpanel" data-v="main">Буцах</button><button type="button" class="of-bad" data-a="bstop" data-v="${Number(x.id)}">Тийм, зогсоо</button></div>`}</li>`;
+}
+export function boostSheet(d) {
+  const b = d.boosts; if (!b) return '';
+  const past = b.past.map((x) => `<li><b>${esc(x.word)}</b> ${esc(x.page)}: ${esc(x.text.split('\n')[0].slice(0, 70))}<br><span class="of-mut">${['stopped', 'finished'].includes(x.status) ? `${x.spend === null ? '…' : usd(x.spend)} / ${usd(x.cents)}, ${Number(x.chats || 0)} чат` : x.error ? esc(x.error) : `${usd(x.cents)}, ${Number(x.days)} хоног`}</span></li>`).join('');
+  return `<div class="of-body"><h2 id="of-h">Бүүст</h2><p class="of-mut">${b.month === null ? 'Зардлын хязгаар тавиагүй тул бүүст унтраалттай.' : `Энэ сард ${usd(b.used)} / ${usd(b.month)}. Нэг бүүстэд ${usd(b.most)} хүртэл.`} <a href="/admin/boosts">Тохиргоо</a></p>
+${b.soon ? '<p class="of-warn">Meta-гийн зарын холболтын хугацаа удахгүй дуусна. <a href="/admin/boosts">Дахин холбох</a></p>' : ''}
+${b.running.length ? `<h3>Явж байгаа</h3><ul class="of-sug">${b.running.map(boostRun).join('')}</ul>` : ''}
+${b.pending.length ? `<h3>Таны шийдвэр хүлээж буй</h3><ul class="of-sug">${b.pending.map((x) => boostAsk(d, x)).join('')}</ul>` : ''}
+<p><button type="button" class="of-link" data-a="bfind">Analyst-аар пост сонгуулах</button></p>
+${past ? `<h3>Өмнөх</h3><ul class="of-plain">${past}</ul>` : ''}</div>`;
 }
 
 /** The last exchanges as a chat. The scene plays the same ones, so nothing is only in the movement. */

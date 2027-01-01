@@ -142,3 +142,34 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
     await pool.end();
   }
 });
+
+test('postgres: boosts start once, and the month holds when two are approved together', { skip: !url && 'set TEST_DATABASE_URL to run' }, async () => {
+  process.env.DATABASE_URL = url; process.env.MCP_SECRET ||= 'test-secret'; process.env.TOKEN_ENC_KEY ||= '0'.repeat(64);
+  const { migrate } = await import('../src/db.js');
+  const { createBoostStore } = await import('../src/agency/boosts.js');
+  const { default: pg } = await import('pg');
+  const pool = new pg.Pool({ connectionString: url, max: 5 }); // the first test closes the shared one
+  const own = (await import('../src/db.js')).pool;
+  try {
+    if (!own.ended) await migrate();
+    await pool.query('TRUNCATE agency_boosts RESTART IDENTITY');
+    const s = createBoostStore(pool, 480);
+    const add = (id, cents = 1000) => s.add({ pageId: '103', pageName: 'Chipmo', post: { id, promoteId: id, text: 't', url: null, image: null }, goal: 'messages', by: 'analyst', budgetCents: cents, days: 5, ageMin: 18, ageMax: 65 });
+    const a = await add('p1'); const b = await add('p2');
+    assert.equal(await add('p1'), null, 'one open proposal per post');
+    const now = new Date();
+    const claim = (x, over = {}) => s.claim(x.id, { rev: x.rev, budgetCents: x.budget_cents, days: x.days, by: 'o', account: '1', endAt: new Date(now.getTime() + 432e6), monthCents: 1500, now, ...over });
+    assert.deepEqual(await claim(a, { rev: 2 }), { row: null }); assert.deepEqual(await claim(a, { budgetCents: 900 }), { row: null });
+    const r = await Promise.all([claim(a), claim(a), claim(b), claim(b)]);
+    assert.equal(r.filter((x) => x.row).length, 1, 'of four presses at once one starts: same boost once, and the other does not fit the month');
+    const on = r.find((x) => x.row).row; const other = on.id === a.id ? b : a;
+    assert.equal(await s.monthSum(now), 1000);
+    assert.equal(await s.change(on.id, 1, { budgetCents: 500, days: 5, ageMin: 18, ageMax: 65 }), null, 'a started boost cannot be changed');
+    assert.equal(await s.set(on.id, { status: 'stopped', spend_cents: 320, stopped_at: now }), true);
+    assert.equal(await s.monthSum(now), 320); assert.equal(await s.monthSum(new Date(now.getTime() + 40 * 864e5)), 0, 'a new month starts from zero');
+    assert.equal(await s.set(on.id, { status: 'running' }, ['starting']), false);
+    const c = await s.change(other.id, 1, { budgetCents: 700, days: 3, ageMin: 25, ageMax: 60 }); assert.deepEqual([c.rev, c.budget_cents, c.age_min], [2, 700, 25]);
+    assert.ok((await claim(c)).row); assert.equal((await s.list({ statuses: ['starting'] })).length, 1);
+    assert.equal(await s.decline(c.id, 'o'), false);
+  } finally { await pool.end(); }
+});

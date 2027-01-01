@@ -10,7 +10,8 @@ import { signState, verifyState, safeEqual } from './crypto.js';
 import { exchangeCode, longLivedUserToken, fetchUserPages, fetchMe, appSubscriptions, subscribeAppPage } from './graph.js';
 import { mountBot, botStore, botMessenger, botActions, botSettings, botNotify } from './bot/index.js';
 import { createAdminRouter } from './admin.js';
-import { approvals, draftStore, officeStore, officeScheduled, officeThumb, opsStore, opsAgents, talkStore, studyStore, studies, chats, chatStore, taskStore, startOpsAgents } from './agency/index.js';
+import { approvals, draftStore, officeStore, officeScheduled, officeThumb, opsStore, opsAgents, talkStore, studyStore, studies, chats, chatStore, taskStore, startOpsAgents, boosts, watchBoosts } from './agency/index.js';
+import { startAdsLogin, isAdsLogin, finishAdsLogin } from './adslogin.js';
 import { mountLegal } from './legal.js';
 
 const app = express();
@@ -65,6 +66,9 @@ app.get('/auth/login', (req, res) => {
 });
 
 app.get('/auth/callback', async (req, res) => {
+  if (isAdsLogin(req)) {
+    return finishAdsLogin(req, res, { exchange: (code) => exchangeCode(code, `${baseUrl(req)}/auth/callback`), longLived: longLivedUserToken, me: fetchMe, connect: boosts.connect });
+  }
   try {
     if (req.query.error) throw new Error(String(req.query.error_description || req.query.error));
     if (!verifyState(req.query.state)) throw new Error('Login link expired or invalid. Start again from /auth/login.');
@@ -107,11 +111,13 @@ async function main() {
   startScheduler();
   mountBot(app);
   startOpsAgents();
+  watchBoosts();
   app.use(createAdminRouter({
     secret: config.mcpSecret,
     sessionKey: Buffer.from(config.tokenEncKey, 'hex'),
     store: botStore, messenger: botMessenger, actions: botActions, settings: botSettings, notify: botNotify, listPages,
-    agency: { approvals, drafts: draftStore, office: officeStore, ops: opsStore, runOps: opsAgents.run, scheduled: officeScheduled, talk: talkStore, studyStore, study: studies.run, thumb: officeThumb, chat: chats.send, chatStore, tasks: taskStore },
+    agency: { approvals, drafts: draftStore, office: officeStore, ops: opsStore, runOps: opsAgents.run, scheduled: officeScheduled, talk: talkStore, studyStore, study: studies.run, thumb: officeThumb, chat: chats.send, chatStore, tasks: taskStore, boosts },
+    adsLogin: config.fbAppId && config.fbAppSecret ? (base) => startAdsLogin({ appId: config.fbAppId, version: config.graphVersion, redirectUri: `${base}/auth/callback` }) : null,
     appId: config.fbAppId,
     publicBase: config.baseUrl,
     // The app's own Page-object webhook fields. "Хадгалах" with comments on adds "feed" here too.
