@@ -96,7 +96,8 @@ export function draftProblems(d) {
     if (c.people_mongolian !== true) p.push('critic must confirm that every person shown is Mongolian (or that no person is shown)');
     if (c.facts_checked !== true) p.push('critic must confirm that prices, numbers and claims were checked against the knowledge base');
     if (c.brand_ok !== true) p.push('critic must confirm that the brand colours, logo and voice are right');
-    if (d.videoUrl && c.voice_ok !== true) p.push('critic must confirm for a reel that the Mongolian voiceover is clear and correct, the subtitles match it and nothing in the frames is distorted (voice_ok)');
+    // silent: made on the server (src/agency/maker.js) without a voice, so there is none to check.
+    if (d.videoUrl && c.voice_ok !== true && c.silent !== true) p.push('critic must confirm for a reel that the Mongolian voiceover is clear and correct, the subtitles match it and nothing in the frames is distorted (voice_ok)');
   }
   return p;
 }

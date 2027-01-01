@@ -3,7 +3,7 @@
 const M = 60_000; const H = 60 * M; const D = 24 * H;
 const poster = (bg, a, b) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350"><rect width="1080" height="1350" fill="${bg}"/><text x="80" y="520" font-family="sans-serif" font-size="110" font-weight="800" fill="#fff">${a}</text><text x="80" y="660" font-family="sans-serif" font-size="70" fill="#F0913A">${b}</text></svg>`)}`;
 
-export function sampleDeps({ now = Date.now(), tz = 480 } = {}) {
+export function sampleDeps({ now = Date.now(), tz = 480, wait = 0 } = {}) {
   const ago = (x) => new Date(now - x);
   const at = (days, hour) => { const t = new Date(now + tz * M); t.setUTCHours(hour, 0, 0, 0); return new Date(t.getTime() - tz * M + days * D); };
   const pages = [{ id: '103', name: 'Chipmo' }, { id: '131', name: 'Entry Accounting' }];
@@ -81,8 +81,30 @@ export function sampleDeps({ now = Date.now(), tz = 480 } = {}) {
     async recentThreads() { return [{ updated_time: ago(H).toISOString(), psid: '1', name: 'Дээж Хэрэглэгч', owner_app_id: '999' }, { updated_time: ago(2 * H).toISOString(), psid: '2', name: 'Жишээ Хүн', owner_app_id: '111' }]; },
     async sendText(...a) { calls.push(['send', ...a]); }, async subscribePage() {}, async setIceBreakers() {}, async takeThreadControl() {},
   };
+  // The chat: made-up answers, and a reel that is "ready" eight seconds after it is asked for.
+  const talks = [{ id: 1, agent: 'video', role: 'owner', text: 'Сүүлийн reel яаж явсан бэ?', draft_id: null, seen_at: null, created_at: ago(20 * H) }, { id: 2, agent: 'video', role: 'agent', text: 'Оньсогын reel 390 үзэлт авсан. Эхний секундэд асуулт тавьсан нь ажилласан байх гэж бодож байна.', draft_id: null, seen_at: ago(20 * H), created_at: ago(20 * H) }, { id: 3, agent: 'video', role: 'agent', text: 'Reel #32 бэлэн, Critic 8/10 өгсөн. Таны зөвшөөрлийг хүлээж байна.', draft_id: 32, seen_at: null, created_at: ago(H) }];
+  const jobs = [{ id: 1, agent: 'strategist', kind: 'note', brand: null, text: 'Ирэх долоо хоногт архивын тухай хоёр пост', asked_in: 'strategist', status: 'open', created_at: ago(3 * H) }];
+  const chatStore = {
+    async list(agent) { return talks.filter((m) => m.agent === agent); },
+    async add(m) { const x = { id: talks.length + 1, draft_id: m.draftId ?? null, seen_at: null, created_at: new Date(), ...m }; talks.push(x); return x; },
+    async seen(agent) { for (const m of talks) if (m.agent === agent && m.role === 'agent') m.seen_at ||= new Date(); },
+    async unseen() { const o = {}; for (const m of talks) if (m.role === 'agent' && !m.seen_at) o[m.agent] = (o[m.agent] || 0) + 1; return o; },
+  };
+  const tasks = { async list({ open = false } = {}) { return jobs.filter((x) => !open || ['open', 'working'].includes(x.status)); }, async cancel(id) { const x = jobs.find((j) => j.id === id && j.status === 'open'); if (x) x.status = 'cancelled'; return !!x; } };
+  async function chat(agent, text) {
+    await new Promise((ok) => { setTimeout(ok, wait); });
+    await chatStore.add({ agent, role: 'owner', text });
+    const started = [];
+    if (/ reel хий/.test(text)) {
+      const x = { id: jobs.length + 1, agent: 'video', kind: 'reel', brand: 'chipmo', text, asked_in: agent, status: 'working', created_at: new Date() }; jobs.unshift(x); started.push(x);
+      setTimeout(() => { x.status = 'done'; chatStore.add({ agent, role: 'agent', text: 'Reel бэлэн, Critic 8/10 өгсөн. Таны зөвшөөрлийг хүлээж байна.', draftId: 32 }); }, 8000).unref?.();
+    }
+    const reply = started.length ? 'За, эхэллээ. Зохиолыг нь Copywriter бичиж байна, бэлэн болмогц энд бичнэ.' : 'Жишээ хариулт: энэ хуудас зохиомол өгөгдөлтэй.';
+    await chatStore.add({ agent, role: 'agent', text: reply }); calls.push(['chat', agent, text]);
+    return { reply, started };
+  }
   return {
-    calls, rows,
+    calls, rows, talks, jobs,
     deps: {
       secret: 'sample-only', sessionKey: 'k'.repeat(32), store, messenger, appId: '111', tzOffsetMinutes: tz, dailyCostUsd: 5, listPages: async () => pages,
       brandForPage: (id) => (id === '103' ? { priceOffer: true } : null), fbLogin: { appId: '111', graphVersion: 'v24.0' },
@@ -98,6 +120,7 @@ export function sampleDeps({ now = Date.now(), tz = 480 } = {}) {
         },
         runOps: {},
         talk: { async list() { return [{ id: 1, from_agent: 'critic', to_agent: 'composer', text: '#32: барааны тоог зурагтай тулгаад дахин өгөөрэй', draft_id: 32, created_at: ago(7 * H) }]; } },
+        chat, chatStore, tasks,
         studyStore: { async list() { return studies; } },
         async study(agent) { const x = { id: studies.length + 1, agent, status: 'done', topic: 'Жишээ судалгаа', finding: 'Сүүлийн 5 постын 3 нь ижил уриалгаар төгссөн.', to_agent: 'strategist', created_at: new Date(), finished_at: new Date() }; studies.unshift(x); suggestions.push({ id: 50 + studies.length, agent, kind: 'improve', ref: `improve:${agent}`, title: 'Дараагийн постод өөр уриалга турш.', body: x.finding, status: 'pending', created_at: new Date() }); calls.push(['study', agent]); return { ...x, proposal: 'x' }; },
         async scheduled(id) { return id === '103' ? [{ id: '103_77', message: 'Business Suite-ээс товлосон пост', scheduled_publish_time: at(4, 12) / 1000 }] : []; },

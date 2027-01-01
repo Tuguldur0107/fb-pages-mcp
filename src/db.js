@@ -232,6 +232,33 @@ export async function migrate() {
       created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS agency_ai_usage_created_idx ON agency_ai_usage (created_at);
+    -- The owner's conversations with the agents (src/agency/chat.js), and the work given to them (src/agency/tasks.js).
+    CREATE TABLE IF NOT EXISTS agency_chats (
+      id          BIGSERIAL PRIMARY KEY,
+      agent       TEXT NOT NULL,
+      role        TEXT NOT NULL,                   -- owner | agent
+      text        TEXT NOT NULL,
+      draft_id    BIGINT,
+      seen_at     TIMESTAMPTZ,                     -- when the owner saw an agent's message
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS agency_chats_agent_idx ON agency_chats (agent, id DESC);
+    CREATE TABLE IF NOT EXISTS agency_tasks (
+      id           BIGSERIAL PRIMARY KEY,
+      agent        TEXT NOT NULL,                  -- who does it
+      kind         TEXT NOT NULL,                  -- reel | poster | report | note
+      brand        TEXT,
+      text         TEXT NOT NULL,
+      schedule_at  TIMESTAMPTZ,                    -- suggested time of the post
+      asked_in     TEXT,                           -- the agent whose chat it came from; null: the schedule
+      status       TEXT NOT NULL DEFAULT 'open',   -- open | working | done | failed | cancelled
+      result       TEXT,
+      draft_id     BIGINT,
+      created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+      started_at   TIMESTAMPTZ,
+      finished_at  TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS agency_tasks_status_idx ON agency_tasks (status, id);
     CREATE TABLE IF NOT EXISTS bot_assets (
       key            TEXT PRIMARY KEY,             -- page_id:file:sha1 -> reusable Messenger attachment_id
       attachment_id  TEXT NOT NULL,

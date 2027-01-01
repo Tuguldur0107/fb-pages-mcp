@@ -51,6 +51,11 @@ export const config = {
     // Idle agents look into their own results, one at a time (src/agency/study.js). AGENCY_STUDY=0 turns it off.
     study: process.env.AGENCY_STUDY !== '0',
     studyModel: process.env.AGENCY_STUDY_MODEL || process.env.BOT_MODEL_HARD || 'claude-sonnet-5-5',
+    // The owner's chat with the agents, and what it may cost in a day together with the reels and posters made.
+    chatModel: process.env.AGENCY_CHAT_MODEL || process.env.BOT_MODEL_HARD || 'claude-sonnet-5-5',
+    chatDailyUsd: Number(process.env.AGENCY_CHAT_DAILY_USD || 1),
+    // The Video Editor's own reel every three days (src/agency/tasks.js). AGENCY_REELS=0 turns it off.
+    reels: process.env.AGENCY_REELS !== '0',
   },
 };
 

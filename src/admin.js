@@ -18,6 +18,7 @@ import { hashPassword, verifyPassword, passwordProblem, createLoginLimiter } fro
 import { AGENTS, AGENT_STATUSES, LOG_DAYS, ACTIVE_PHASE } from './agency/office.js';
 import { DRAFT_STATUSES, criticWarns } from './agency/drafts.js';
 import { questionRef, isImprove } from './agency/ops.js';
+import { ChatError } from './agency/chat.js';
 import { buildOffice } from './agency/office-data.js';
 import { scene, handsLine } from './admin/office/office-scene.js';
 
@@ -787,7 +788,7 @@ export function createAdminRouter(deps) {
   // ---------- Audit log (owner only) ----------
   const ACTION_LABEL = {
     login: 'Нэвтэрсэн', logout: 'Гарсан', reply: 'Хариу бичсэн', pause: 'Ботыг зогсоосон', resume: 'Ботыг үргэлжлүүлсэн', delete_customer_data: 'Харилцагчийн өгөгдөл устгасан',
-    lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', reopen_question: 'Асуултыг шийдээгүй болгосон', suggestion_done: 'Агентын санал хийсэн', suggestion_dismissed: 'Агентын санал хэрэггүй гэсэн', ops_run: 'Агент ажиллуулсан', agent_study: 'Агентаар судлуулсан', improve_done: 'Агентын сайжруулалтыг зөвшөөрсөн', improve_dismissed: 'Агентын сайжруулалтыг хаасан', improve_withdrawn: 'Сайжруулалтыг мөрдөхөө больсон', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
+    lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', reopen_question: 'Асуултыг шийдээгүй болгосон', suggestion_done: 'Агентын санал хийсэн', suggestion_dismissed: 'Агентын санал хэрэггүй гэсэн', ops_run: 'Агент ажиллуулсан', agent_study: 'Агентаар судлуулсан', agent_task: 'Агентад ажил өгсөн', agent_task_cancel: 'Агентын ажлыг болиулсан', improve_done: 'Агентын сайжруулалтыг зөвшөөрсөн', improve_dismissed: 'Агентын сайжруулалтыг хаасан', improve_withdrawn: 'Сайжруулалтыг мөрдөхөө больсон', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
     take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', app_feed_subscribe: 'Meta аппад коммент холбосон', file_upload: 'Файл оруулсан', draft_approve: 'Пост баталсан', draft_reject: 'Пост татгалзсан', file_delete: 'Файл устгасан', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
     fb_request: 'Facebook-ээр нэвтрэх хүсэлт илгээсэн', user_approve: 'Нэвтрэх хүсэлт баталсан', user_reject: 'Нэвтрэх хүсэлт татгалзсан',
   };
@@ -973,6 +974,36 @@ export function createAdminRouter(deps) {
       const ok = x.status === 'done';
       return answer(req, res, url, ok ? 'ok' : 'err', ok ? (x.proposal ? 'Судалж дуусаад нэг санал гаргалаа.' : 'Судалж дууслаа. Өөрчлөх санал гараагүй.') : x.status === 'off' ? 'AI холбогдоогүй байна.' : 'Судлах бүртгэл хараахан цөөн байна.');
     } catch (e) { return answer(req, res, url, 'err', `Судалгаа амжилтгүй: ${e.message.slice(0, 150)}`); }
+  }));
+
+  // ---------- The owner's chat with an agent
+  const chatOf = async (key) => {
+    const [rows, open] = await Promise.all([agency.chatStore.list(key), agency.tasks.list({ open: true })]);
+    await agency.chatStore.seen(key);
+    return {
+      ok: true, messages: rows.map((m) => ({ id: m.id, role: m.role, text: m.text, draft_id: m.draft_id, when: t(m.created_at) })),
+      tasks: open.filter((x) => x.agent === key || x.asked_in === key).reverse().map((x) => ({ id: x.id, agent: x.agent, kind: x.kind, status: x.status, text: x.text })),
+    };
+  };
+  const chatty = (req) => agency?.chat && agency.chatStore && agency.tasks && AGENTS.some((a) => a.key === req.params.agent);
+  r.get('/admin/office/:agent/chat', ownerOnly, wrap(async (req, res) => (chatty(req) ? res.json(await chatOf(req.params.agent)) : res.status(404).json({ ok: false, message: 'Чат холбогдоогүй байна.' }))));
+  r.post('/admin/office/:agent/chat', ownerOnly, wrap(async (req, res) => {
+    if (!chatty(req)) return res.status(404).json({ ok: false, message: 'Чат холбогдоогүй байна.' });
+    try {
+      const { started } = await agency.chat(req.params.agent, req.body.text);
+      for (const x of started) await log(req, 'agent_task', `${x.agent} ${x.kind} #${x.id}`, x.text);
+    } catch (e) {
+      if (!(e instanceof ChatError)) console.error('[admin/office] chat:', e.message);
+      return res.json({ ok: false, message: e instanceof ChatError ? e.message : 'Чат ажиллахгүй байна. Дараа дахин оролдоно уу.' });
+    }
+    return res.json(await chatOf(req.params.agent));
+  }));
+  r.post('/admin/office/tasks/:id/cancel', ownerOnly, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!agency?.tasks || !Number.isInteger(id) || id <= 0) return res.status(400).json({ ok: false, message: 'Bad request' });
+    const ok = await agency.tasks.cancel(id);
+    if (ok) await log(req, 'agent_task_cancel', id);
+    return res.json({ ok, message: ok ? 'Болиуллаа.' : 'Аль хэдийн эхэлсэн эсвэл дууссан байна.' });
   }));
 
   r.post('/admin/office/suggestions/:id', wrap(async (req, res) => {

@@ -140,3 +140,19 @@ test('decisions: same checks, JSON answers, staff cannot', async () => {
     assert.equal((await (await t.post('/admin/office/suggestions/1', { status: 'done' }, 1)).json()).ok, true);
   } finally { t.server.close(); }
 });
+
+test('chat routes: the owner talks, sees the work and can call it off; staff cannot', async () => {
+  const s = await start();
+  try {
+    const first = await (await s.get('/admin/office/video/chat')).json();
+    assert.deepEqual(first.messages.map((m) => m.role), ['owner', 'agent', 'agent']);
+    assert.equal((await s.deps.agency.chatStore.unseen()).video, undefined, 'opening the chat marks it read');
+    const r = await (await s.post('/admin/office/video/chat', { text: 'Chipmo-д шинэ reel хий' })).json();
+    assert.ok(r.ok && r.messages.at(-1).text.startsWith('За') && r.tasks[0].kind === 'reel');
+    assert.ok(s.calls.some((c) => c[0] === 'audit' && c[1] === 'agent_task'));
+    assert.equal((await (await s.post('/admin/office/tasks/1/cancel', { go: 1 })).json()).ok, true);
+    assert.equal((await (await s.post('/admin/office/tasks/1/cancel', { go: 1 })).json()).ok, false);
+    assert.equal((await s.get('/admin/office/nobody/chat')).status, 404);
+    for (const x of [await s.get('/admin/office/video/chat', 1), await s.post('/admin/office/video/chat', { text: 'x' }, 1), await s.post('/admin/office/tasks/1/cancel', { go: 1 }, 1)]) assert.equal(x.status, 403);
+  } finally { s.server.close(); }
+});

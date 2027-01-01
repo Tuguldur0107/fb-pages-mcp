@@ -1,6 +1,6 @@
 // The living part of the office: refreshes the scene, opens the sheets and sends decisions. Every decision
 // goes to the same routes as the approvals page; nothing is approved without a press on a labelled button.
-import { scene, walker, handsLine, postSheet, agentSheet, waitSheet, daySheet, slides, storySheet, approveLabel } from './office-scene.js';
+import { scene, walker, handsLine, postSheet, agentSheet, chatList, waitSheet, daySheet, slides, storySheet, approveLabel } from './office-scene.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const root = $('#of-scene'); const dlg = $('#of-dlg'); const box = $('#of-box'); const toast = $('#of-toast');
@@ -35,6 +35,7 @@ async function refresh() {
   const next = await call('/admin/office/data');
   const more = next.pending - data.pending;
   data = next; loadedAt = performance.now(); draw();
+  if (chatOpen() && data.agents.find((a) => a.key === open.key)?.unread) loadChat().catch(() => {});
   if (more > 0 && !open) say(`Шинэ пост ирлээ. Нийт ${next.pending} пост хүлээж байна.`);
 }
 let lost = false;
@@ -104,6 +105,56 @@ box.addEventListener('input', (e) => {
 // Enter in the reason or time field decides nothing.
 box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input')) e.preventDefault(); });
 
+// ---------- Chat with an agent. Words typed but not sent stay while the page is open.
+const unsent = new Map(); const chats = new Map(); const sending = new Map();
+const chatOpen = () => open?.kind === 'agent' && open.tab === 'chat';
+function showAgent(key, tab) {
+  const a = data.agents.find((x) => x.key === key);
+  if (!a) return;
+  const t = tab || (data.chat && (a.unread || !(a.needs || a.idea)) ? 'chat' : 'work');
+  open = { opener: open?.opener, data };
+  show('agent', agentSheet(data, key, t), { key, tab: t });
+  if (t !== 'chat') return;
+  $('#of-text', box).value = unsent.get(key) || ''; grow();
+  if (chats.has(key) || sending.has(key)) paintChat();
+  loadChat().catch(fail);
+  if (matchMedia('(pointer: fine)').matches) $('#of-text', box).focus({ preventScroll: true });
+}
+function grow() { const x = $('#of-text', box); if (x) { x.style.height = 'auto'; x.style.height = `${Math.min(160, x.scrollHeight + 2)}px`; } }
+function paintChat() {
+  if (!chatOpen()) return;
+  const n = $('#of-chat', box); const html = chatList(data, open.key, chats.get(open.key) || { messages: [], tasks: [] }, sending.get(open.key));
+  if (n.dataset.html === html) return;
+  n.dataset.html = html; n.innerHTML = html; n.scrollTop = n.scrollHeight;
+  $('#of-say button', box).disabled = sending.has(open.key);
+}
+async function loadChat() {
+  const key = open.key; const c = await call(`/admin/office/${key}/chat`);
+  const before = chats.get(key)?.messages.at(-1)?.id; chats.set(key, c);
+  const a = data.agents.find((x) => x.key === key); if (a?.unread) { a.unread = 0; draw(); }
+  // A finished reel or poster: its picture and the approve button come with the office's own data.
+  if (before && c.messages.at(-1)?.draft_id && c.messages.at(-1).id !== before) await refresh().catch(() => {});
+  if (open?.key === key) paintChat();
+}
+setInterval(() => { if (chatOpen() && !document.hidden && !sending.has(open.key) && chats.get(open.key)?.tasks.some((t) => t.kind !== 'note')) loadChat().catch(() => {}); }, 5000);
+async function sendChat(text) {
+  const key = open.key; const words = text.trim();
+  if (!words || sending.has(key)) return;
+  $('.of-err', box)?.remove();
+  sending.set(key, words); unsent.delete(key); $('#of-text', box).value = ''; grow(); paintChat();
+  try {
+    chats.set(key, await call(`/admin/office/${key}/chat`, { text: words }));
+    refresh().catch(() => {});
+  } catch (e) {
+    unsent.set(key, words);
+    if (chatOpen() && open.key === key) { const x = $('#of-text', box); if (!x.value) x.value = words; grow(); fail(e); } else say(e.message);
+  } finally { sending.delete(key); paintChat(); if (chatOpen() && open.key === key) { const n = $('#of-chat', box); n.scrollTop = n.scrollHeight; $('#of-say button', box).disabled = false; } }
+}
+box.addEventListener('submit', (e) => { if (e.target.id === 'of-say') { e.preventDefault(); sendChat($('#of-text', box).value); } });
+box.addEventListener('input', (e) => { if (e.target.id === 'of-text') { unsent.set(open.key, e.target.value); grow(); } });
+// Enter sends where there is a real keyboard; Shift and Enter makes a new line.
+box.addEventListener('keydown', (e) => { if (e.target.id === 'of-text' && e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); sendChat(e.target.value); } });
+
 // The approved poster moves from the sheet to its day on the wall.
 async function fly(img, date) {
   const slot = $(`[data-day="${CSS.escape(date)}"]`, root);
@@ -145,7 +196,15 @@ const approve = () => {
 };
 
 const ACT = {
-  agent(b) { const k = b.dataset.v; if (k === 'manager' && data.posts.length) showPost(0); else show('agent', agentSheet(data, k)); },
+  agent(b) { const k = b.dataset.v; if (k === 'manager' && data.posts.length && !data.agents.find((a) => a.key === k)?.unread) showPost(0); else showAgent(k); },
+  tab(b) { showAgent(open.key, b.dataset.v); },
+  talk(b) { showAgent(b.dataset.v, 'chat'); },
+  ask(b) { sendChat(b.textContent); },
+  draft(b) { const i = data.posts.findIndex((p) => p.id === Number(b.dataset.v)); if (i < 0) return; open = { opener: open?.opener, data }; showPost(i); },
+  async drop(b) {
+    b.disabled = true;
+    try { await call(`/admin/office/tasks/${b.dataset.v}/cancel`, { go: '1' }); await loadChat(); } catch (e) { b.disabled = false; fail(e); }
+  },
   wait(b) { show('wait', waitSheet(data, b.dataset.v)); },
   day(b) { show('day', daySheet(data, b.dataset.v)); },
   post(b) { showPost(Number(b.dataset.v)); },
@@ -170,8 +229,7 @@ const ACT = {
     try {
       const out = await call(`/admin/office/suggestions/${b.dataset.v}`, { status: b.dataset.s });
       await refresh().catch(() => {});
-      const opener = open?.opener; open = { data, opener };
-      show('agent', agentSheet(data, key));
+      showAgent(key, 'work');
       say(out.message);
     } catch (e) { b.disabled = false; fail(e); } finally { busy = false; }
   },
@@ -182,8 +240,7 @@ const ACT = {
     try {
       const out = await call(`/admin/office/${key}/study`, { go: '1' });
       await refresh().catch(() => {});
-      const opener = open?.opener; open = { data, opener };
-      show('agent', agentSheet(data, key)); say(out.message);
+      showAgent(key, 'work'); say(out.message);
     } catch (e) { b.disabled = false; b.textContent = 'Одоо судлуулах'; fail(e); } finally { busy = false; }
   },
 };
