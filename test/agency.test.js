@@ -82,7 +82,7 @@ test('approvals: only a reviewed draft enters the queue; approve publishes once;
     drafts,
     publish: async (pageId, p) => { if (fail) throw new Error('Meta said no'); published.push([pageId, p]); return { post_id: `${pageId}_1` }; },
     checkWindow: (d) => { if (d.getTime() < Date.now() + 600_000) throw new Error('at least 10 minutes'); },
-    notify: { async send(t) { sent.push(t); } },
+    notify: { async send(t, extra) { sent.push(t, extra); } },
     adminUrl: 'https://dash.example',
   });
   await assert.rejects(ap.submit({ pageId: '103941191433888', caption: 'x' }), /critic review is required/);
@@ -90,7 +90,7 @@ test('approvals: only a reviewed draft enters the queue; approve publishes once;
   const d = await ap.submit({ pageId: '103941191433888', caption: 'Тооллого', imageUrls: ['https://x.example/a.png'], critic: goodCritic });
   assert.equal(d.brand, 'chipmo');
   assert.match(sent[0], /#1 \(Chipmo\)/);
-  assert.match(sent[0], /dash\.example\/admin\/approvals\?post=1$/m, 'the alert opens this post');
+  assert.deepEqual(sent[1], { photo: 'https://x.example/a.png', button: { text: 'Постыг нээх', url: 'https://dash.example/admin/approvals?post=1' } }, 'the alert shows the poster and opens this post');
   assert.equal(published.length, 0, 'submitting never publishes');
 
   await assert.rejects(ap.approve(1, { caption: 'x', scheduleAt: new Date(Date.now() + 60_000), by: 'Эзэмшигч' }), /10 minutes/);
@@ -171,7 +171,7 @@ test('admin: office board and approval queue (owner approves, staff cannot)', as
   const t = await startAdmin();
   try {
     const owner = await t.login({ secret: 's3cret' });
-    const office = await (await t.get('/admin/office', owner)).text();
+    const office = await (await t.get('/admin/office?view=list', owner)).text();
     for (const a of AGENTS) assert.ok(office.includes(a.name), a.name);
     assert.ok(office.includes('Постер #1-г шалгаж байна &lt;b&gt;'), 'task text is escaped');
     assert.ok(office.includes('width:60%'));
@@ -417,7 +417,7 @@ test('admin: ops agents show proposals; a person marks them; only the owner runs
   const t = await startAdmin();
   try {
     const owner = await t.login({ secret: 's3cret' });
-    const office = await (await t.get('/admin/office', owner)).text();
+    const office = await (await t.get('/admin/office?view=list', owner)).text();
     assert.ok(office.includes('Агентуудын 1 санал шийдвэр хүлээж байна'));
     const sales = await (await t.get('/admin/office/sales', owner)).text();
     assert.ok(sales.includes('Бат &lt;b&gt;, шинэ, 2 хоног'), 'title escaped');

@@ -23,7 +23,7 @@ export async function start(base) {
       const target = spec.startsWith('.') ? new URL(spec, `http://x/${path}`).pathname.slice(1) : spec;
       js = js.replaceAll(`from '${spec}'`, `from '${await load(target)}'`);
     }
-    js = js.replaceAll('import.meta.url', "'http://x/src/a/b.js'");
+    js = js.replaceAll('import.meta.url', "'http://x/src/a/b.js'").replaceAll('`/admin/office/thumb/${Number(id)}`', "(globalThis.sampleThumbs[Number(id)] || '')");
     urls.set(path, blob(js));
     return urls.get(path);
   };
@@ -33,7 +33,8 @@ export async function start(base) {
   const { createSettings } = await mod('src/bot/settings.js');
   const { sampleDeps } = await mod('scripts/preview/sample.js');
   const s = sampleDeps();
-  const r = createAdminRouter({ ...s.deps, ...(await extra(mod, base)), actions: createBotActions({ store: s.deps.store, messenger: s.deps.messenger, pauseHours: 24 }), settings: createSettings({ store: s.deps.store, env: {} }) });
+  globalThis.sampleThumbs = Object.fromEntries(s.rows.map((d) => [d.id, d.image_urls[0]])); // the frame has no server to ask
+  const r = createAdminRouter({ ...s.deps, actions: createBotActions({ store: s.deps.store, messenger: s.deps.messenger, pauseHours: 24 }), settings: createSettings({ store: s.deps.store, env: {} }) });
   const match = (layer, method, path) => {
     const [m, p] = layer;
     if (m !== 'USE' && m !== method) return null;
@@ -76,6 +77,7 @@ export async function start(base) {
       d.frame?.remove(); d.frame = f; document.body.append(f);
       const w = f.contentWindow;
       w.fetch = async (p, o = {}) => { const m = (o.method || 'GET').toUpperCase(); const b = o.body ? Object.fromEntries(new URLSearchParams(String(o.body))) : {}; let y = await request(m, String(p), b, Object.fromEntries(Object.entries(o.headers || {}).map(([k, v]) => [k.toLowerCase(), v]))); d.log.push([m, String(p), b, y.status, y.to || '']); if (y.to) y = await request('GET', y.to); return new Response(y.body, { status: y.status, headers: { 'content-type': y.head['content-type'] || 'text/html' } }); };
+      w.sampleThumbs = globalThis.sampleThumbs;
       w.document.open(); w.document.write(await inline(String(x.body))); w.document.close();
       w.document.addEventListener('click', (e) => { const a = e.target.closest?.('a[href^="/admin"]'); if (a && !e.defaultPrevented) { e.preventDefault(); d.open(a.getAttribute('href')); } });
       w.addEventListener('submit', (e) => {
@@ -102,11 +104,10 @@ export async function start(base) {
   };
   // Page files that are served by the dashboard itself are put into the page, since the frame has no server.
   async function inline(html) {
-    for (const [tag, src] of [...html.matchAll(/<script type="module" src="(\/admin\/[^"]+)"><\/script>/g)]) html = html.replace(tag, () => `<script type="module" src="${assets[src.split('?')[0]] || ''}"></script>`);
-    for (const [tag, href] of [...html.matchAll(/<link rel="stylesheet" href="(\/admin\/[^"]+)">/g)]) { const x = await request('GET', href); html = html.replace(tag, () => `<style>${x.body}</style>`); }
+    for (const [tag, src] of [...html.matchAll(/<script type="module" src="(\/admin\/[^"]+)"><\/script>/g)]) html = html.replace(tag, () => `<script type="module" src="${scripts[src] || ''}"></script>`);
+    for (const [tag, href] of [...html.matchAll(/<link rel="stylesheet" href="(\/admin\/[^"]+)">/g)]) { const css = await (await fetch(`${base}/src/admin/office/${href.split('/').pop()}`)).text(); html = html.replace(tag, () => `<style>${css}</style>`); }
     return html;
   }
-  const assets = {};
-  async function extra() { return {}; }
+  const scripts = { '/admin/assets/office.js': await load('src/admin/office/office.js') };
   return d;
 }

@@ -44,3 +44,20 @@ test('notify: diagnose explains "chat not found"', async () => {
   const ok = fakeTelegram((m) => (m === 'getMe' ? [200, { ok: true, result: { username: 'ChipmoBot' } }] : [200, { ok: true, result: { title: 'Chipmo sales', type: 'supergroup' } }]));
   assert.deepEqual((await createNotifier({ token: 'T', chatId: '-100', fetchImpl: ok.fetchImpl }).diagnose()).chat, { title: 'Chipmo sales', type: 'supergroup' });
 });
+
+test('notify: a picture with a button, and plain text with the link when Telegram refuses', async () => {
+  const extra = { photo: 'https://x.example/a.png', button: { text: 'Постыг нээх', url: 'https://dash.example/admin/approvals?post=1' } };
+  const ok = fakeTelegram(() => [200, { ok: true }]);
+  assert.equal(await createNotifier({ token: 'T', chatId: '-1', fetchImpl: ok.fetchImpl }).send('Пост', extra), true);
+  assert.equal(ok.calls.length, 1);
+  assert.deepEqual(ok.calls[0], ['sendPhoto', { chat_id: '-1', photo: extra.photo, caption: 'Пост', reply_markup: { inline_keyboard: [[extra.button]] } }]);
+
+  const big = fakeTelegram((m) => (m === 'sendPhoto' ? [400, { ok: false, description: 'Bad Request: failed to get HTTP URL content' }] : [200, { ok: true }]));
+  assert.equal(await createNotifier({ token: 'T', chatId: '-1', fetchImpl: big.fetchImpl }).send('Пост', extra), true);
+  assert.deepEqual(big.calls.map((c) => c[0]), ['sendPhoto', 'sendMessage']);
+  assert.ok(big.calls[1][1].reply_markup);
+
+  const strict = fakeTelegram((m, b) => (b.reply_markup ? [400, { ok: false, description: 'Bad Request: BUTTON_URL_INVALID' }] : [200, { ok: true }]));
+  assert.equal(await createNotifier({ token: 'T', chatId: '-1', fetchImpl: strict.fetchImpl }).send('Пост', extra), true);
+  assert.match(strict.calls.at(-1)[1].text, /post=1$/, 'the link is still there');
+});
