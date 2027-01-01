@@ -19,6 +19,8 @@ function fakes() {
     async daily() { return [{ day: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10), user_messages: 1, bot_messages: 1, ai_calls: 1 }]; },
     async dailyUsage() { return [{ day: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10), model: 'claude-haiku-5-5', input_tokens: 1000, output_tokens: 500 }]; },
     async listEvents({ resolved }) { return resolved ? [] : [{ id: 7, conversation_id: 1, kind: 'unknown', question: 'Ажлын цаг <x>?', detail: 'алга', created_at: now, page_name: 'Chipmo' }]; },
+    async getEvent(id) { return { id, conversation_id: 1, kind: 'unknown', question: 'Ажлын цаг <x>?', created_at: now, brand: 'chipmo' }; },
+    async reopenEvent(id) { calls.push(['reopen', id]); return true; },
     async resolveEvent(id) { calls.push(['resolve', id]); return true; },
     async handoffAnswers() { return [{ conversation_id: 1, asked: new Date(Date.now() - 3600_000), answered: new Date(Date.now() - 3000_000) }, { conversation_id: 2, asked: new Date(Date.now() - 600_000), answered: null }]; },
     async leadFunnel() { return [{ status: 'new', n: 1, value: 0 }, { status: 'won', n: 2, value: 5000000 }, { status: 'lost', n: 1, value: 0 }]; },
@@ -162,7 +164,7 @@ test('admin questions page, overview charts and the new layout', async () => {
     assert.ok(q.includes('Ажлын цаг &lt;x&gt;?'), 'question text is escaped');
     assert.ok(q.includes('/admin/questions/7/resolve'));
     const r = await t.post('/admin/questions/7/resolve', {}, sess);
-    assert.match(r.headers.get('location'), /^\/admin\/questions\?ok=/);
+    assert.match(r.headers.get('location'), /^\/admin\/questions\?undo=7&ok=/);
     assert.deepEqual(t.calls.at(-1), ['resolve', 7]);
     assert.equal((await t.post('/admin/questions/abc/resolve', {}, sess)).status, 400);
     const home = await (await t.get('/admin', sess)).text();
