@@ -3,6 +3,7 @@
 // Usage: ANTHROPIC_API_KEY=... npm run eval [-- chipmo|entry] [--model claude-haiku-5-5]
 // expect: answer (no hand-off; must/must_not substrings) | lead (save_lead, or asks for the phone) |
 //         handoff (handoff_to_human) | price_offer (send_price_offer)
+// images: topics send_images must include
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createLlm } from '../src/bot/llm.js';
@@ -26,6 +27,8 @@ function judge(c, out) {
   if (c.expect === 'lead' && !names.has('save_lead') && !/утас|дугаар|phone/i.test(text)) problems.push('no lead / no phone ask');
   if (c.expect === 'handoff' && !names.has('handoff_to_human')) problems.push('no hand-off');
   if (c.expect === 'price_offer' && !names.has('send_price_offer')) problems.push('no price offer');
+  const topics = out.actions.filter((a) => a.name === 'send_images').flatMap((a) => a.input?.topics || []);
+  for (const k of c.images || []) if (!topics.includes(k) && !(names.has('send_price_offer') && k !== 'customers')) problems.push(`image ${k} not sent`);
   for (const s of c.must_include || []) if (!text.includes(s)) problems.push(`missing "${s}"`);
   for (const s of c.must_not_include || []) if (text.includes(s)) problems.push(`contains "${s}"`);
   return problems;
