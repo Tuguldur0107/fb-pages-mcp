@@ -106,7 +106,8 @@ export function draftProblems(d) {
  * deps: { drafts, publish(pageId, { message, imageUrls, videoUrl, scheduledAt }), checkWindow(date), notify? }
  * A draft with videoUrl is a reel; the publish function decides how to post it.
  */
-export function createApprovals({ drafts, publish, checkWindow, notify = null, adminUrl = '' }) {
+export function createApprovals({ drafts, publish, checkWindow, notify = null, adminUrl = '', onDecided = async () => {} }) {
+  const decided = () => onDecided().catch((e) => console.error('[agency] after a decision:', e.message));
   return {
     async submit(input) {
       const problems = draftProblems(input);
@@ -132,10 +133,11 @@ export function createApprovals({ drafts, publish, checkWindow, notify = null, a
       } catch (e) {
         await drafts.finish(id, { status: 'failed', error: e.message });
         throw e;
-      }
+      } finally { await decided(); }
     },
     async reject(id, { by, note }) {
       if (!(await drafts.reject(id, { by, note }))) throw new Error('Энэ пост аль хэдийн шийдэгдсэн байна.');
+      await decided();
       return true;
     },
   };

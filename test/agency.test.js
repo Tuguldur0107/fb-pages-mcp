@@ -5,7 +5,7 @@ import express from 'express';
 import { renderPoster, posterProblems, SIZES } from '../src/agency/poster.js';
 import { draftProblems, createApprovals } from '../src/agency/drafts.js';
 import { playbook } from '../src/agency/playbook.js';
-import { AGENTS } from '../src/agency/office.js';
+import { AGENTS, settleManager } from '../src/agency/office.js';
 import { createAdminRouter } from '../src/admin.js';
 import { createBotActions } from '../src/bot/actions.js';
 import { createSettings } from '../src/bot/settings.js';
@@ -464,4 +464,18 @@ test('admin: ops agents show proposals; a person marks them; only the owner runs
     assert.deepEqual(t.runs, ['sales']);
     assert.ok(t.store.audits.some((a) => a.action === 'ops_run'));
   } finally { t.server.close(); }
+});
+
+test('the Manager stops waiting once the last pending post is decided', async () => {
+  const drafts = memDrafts(); const rows = [{ agent: 'manager', status: 'waiting', task: '2 пост зөвшөөрөл хүлээж байна' }];
+  const office = { async list() { return rows; }, async setStatus(agent, v) { Object.assign(rows.find((x) => x.agent === agent), v); } };
+  drafts.countPending ??= async () => drafts.rows.filter((d) => d.status === 'pending').length;
+  const ap = createApprovals({ drafts, publish: async () => ({}), checkWindow: () => {}, onDecided: () => settleManager({ office, drafts }) });
+  for (const caption of ['A', 'B']) await ap.submit({ pageId: '103941191433888', caption, critic: goodCritic });
+  await ap.approve(1, { caption: 'A', scheduleAt: null, by: 'x' });
+  assert.equal(rows[0].status, 'waiting', 'one is still open');
+  await ap.reject(2, { by: 'x', note: '' });
+  assert.equal(rows[0].status, 'done'); assert.equal(rows[0].task, 'Бүх пост шийдэгдсэн');
+  rows[0].status = 'working';
+  assert.equal(await settleManager({ office, drafts }), false, 'other work is left alone');
 });

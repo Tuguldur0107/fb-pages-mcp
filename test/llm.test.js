@@ -56,6 +56,19 @@ test('refusal hands off', async () => {
   assert.ok(out.text);
 });
 
+test('room to think; an answer cut in the middle goes to a person, not to the customer', async () => {
+  const ok = fakeClient([msg([{ type: 'thinking', thinking: '' }, { type: 'text', text: 'Хариулт' }])]);
+  await createLlm({ model: 'm', hardModel: 'h', client: ok }).respond({ system: 'S', brand: chipmo, history: [{ role: 'user', text: 'x' }] });
+  assert.ok(ok.reqs[0].max_tokens >= 4000, 'max_tokens caps the thinking too');
+  // The hard model spends everything on thinking, or stops in the middle of a sentence or of a lead.
+  for (const content of [[{ type: 'thinking', thinking: '' }], [{ type: 'text', text: 'Үнэ нь 3,0' }, { type: 'tool_use', id: 't2', name: 'save_lead', input: { phone: '99' } }]]) {
+    const c = fakeClient([msg([{ type: 'tool_use', id: 't1', name: 'think_harder', input: {} }], 'tool_use'), msg(content, 'max_tokens')]);
+    const out = await createLlm({ model: 'm', hardModel: 'h', client: c }).respond({ system: 'S', brand: chipmo, history: [{ role: 'user', text: 'x' }] });
+    assert.deepEqual(out.actions.map((a) => a.name), ['handoff_to_human']);
+    assert.match(out.text, /ажилтан/); assert.doesNotMatch(out.text, /3,0/);
+  }
+});
+
 test('toApiMessages merges same-role turns and starts with user', () => {
   assert.deepEqual(toApiMessages([
     { role: 'assistant', text: 'a' }, { role: 'user', text: 'b' }, { role: 'user', text: 'c' }, { role: 'assistant', text: 'd' },

@@ -81,6 +81,10 @@ export function toApiMessages(history) {
   return merged;
 }
 
+// The models think before they answer and max_tokens caps both, so it leaves room for the thinking. It is a
+// ceiling, not a target: replies stay as short as the prompt asks.
+export const MAX_TOKENS = 6000;
+
 const REFUSAL_TEXT = 'Таны асуултад манай ажилтан удахгүй хариулна. Баярлалаа!';
 
 export function createLlm({ apiKey, model, hardModel, client }) {
@@ -94,7 +98,7 @@ export function createLlm({ apiKey, model, hardModel, client }) {
     for (let step = 0; step < 4; step++) {
       const res = await anthropic.messages.create({
         model: useModel,
-        max_tokens: 1024,
+        max_tokens: MAX_TOKENS,
         system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
         tools: toolsFor(brand, { allowThinkHarder }),
         messages: convo,
@@ -104,6 +108,11 @@ export function createLlm({ apiKey, model, hardModel, client }) {
       usage.cacheRead += res.usage?.cache_read_input_tokens || 0;
       if (res.stop_reason === 'refusal') {
         return { text: REFUSAL_TEXT, actions: [...actions, { name: 'handoff_to_human', input: { reason: 'AI хариулахаас татгалзсан' } }], usage };
+      }
+      // Cut off in the middle: half an answer, or a half-written lead, never goes out. A person takes over.
+      if (res.stop_reason === 'max_tokens') {
+        console.error(`[bot] ${useModel}: answer cut at ${MAX_TOKENS} tokens`);
+        return { text: REFUSAL_TEXT, actions: [...actions, { name: 'handoff_to_human', input: { reason: 'AI хариугаа дуусгаж амжаагүй' } }], usage };
       }
       const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
       if (text) lastText = text;
