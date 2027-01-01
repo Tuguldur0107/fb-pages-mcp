@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { pool, listPages } from '../db.js';
 import { config } from '../config.js';
-import { publishPost, publishReel, checkScheduleWindow, listPosts, postInsights, listScheduledOnMeta } from '../publish.js';
+import { publishPost, publishReel, checkScheduleWindow, listPosts, postInsights, listScheduledOnMeta, postForBoost } from '../publish.js';
 import { publicUrl, imageThumb, framesFromFile } from '../media.js';
 import { botNotify, botStore } from '../bot/index.js';
 import { createDraftStore, createApprovals } from './drafts.js';
@@ -23,6 +23,9 @@ import { renderPoster } from './poster.js';
 import { costUsd } from '../bot/pricing.js';
 import { brandForPage, BRANDS } from '../bot/brands.js';
 import { loadKb } from '../bot/prompt.js';
+import { encrypt, decrypt } from '../crypto.js';
+import { createAds } from '../ads.js';
+import { createBoostStore, createBoosts } from './boosts.js';
 
 export const draftStore = createDraftStore(pool);
 export const approvals = createApprovals({
@@ -133,6 +136,7 @@ export const opsAgents = createOpsAgents({
   posts: pagePosts,
   scheduled: (pageId) => listScheduledOnMeta(pageId),
   kb: brandKb,
+  boostIdea: () => boosts.weekly(),
 });
 
 // ---------- The owner's chat with the agents, and the work they take from it ----------
@@ -153,6 +157,20 @@ export const chats = createChats({
   llm, model: config.agencyOps.chatModel, chats: chatStore, tasks: taskStore, kick: () => { worker.kick(); }, ops: opsStore, office: officeStore, drafts: draftStore, talk: talkStore,
   records: studies.records, kb: brandKb, tzOffsetMinutes: config.bot.tzOffsetMinutes, canSpend: chatLeft,
 });
+
+// ---------- Boosts: proposed by agents, started and stopped only by the owner in the office ----------
+export const boosts = createBoosts({
+  boosts: createBoostStore(pool, config.bot.tzOffsetMinutes), ads: createAds(), settings: botStore, encrypt, decrypt,
+  post: postForBoost, pages: brandPages, posts: recentPosts, kb: brandKb, llm, model: config.agencyOps.studyModel, notify: botNotify,
+  tzOffsetMinutes: config.bot.tzOffsetMinutes, adminUrl: config.baseUrl,
+});
+/** Follows running boosts. Runs even when the other agents are off, because these cost money. */
+export function watchBoosts() {
+  let busy = false;
+  const tick = async () => { if (busy) return; busy = true; try { await boosts.sync(); } catch (e) { console.error('[agency/boosts]', e.message); } finally { busy = false; } };
+  setTimeout(tick, 20_000);
+  setInterval(tick, 10 * 60_000);
+}
 
 export function startOpsAgents() {
   if (!config.agencyOps.enabled) { console.log('[agency/ops] off (AGENCY_OPS=0)'); return; }

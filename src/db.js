@@ -259,6 +259,45 @@ export async function migrate() {
       finished_at  TIMESTAMPTZ
     );
     CREATE INDEX IF NOT EXISTS agency_tasks_status_idx ON agency_tasks (status, id);
+    -- Paid boosts of Page posts (src/agency/boosts.js). An agent adds a proposal; only the owner's press starts one.
+    CREATE TABLE IF NOT EXISTS agency_boosts (
+      id            BIGSERIAL PRIMARY KEY,
+      page_id       TEXT NOT NULL,
+      page_name     TEXT NOT NULL,
+      post_id       TEXT NOT NULL,
+      promote_id    TEXT NOT NULL,                  -- the id Meta promotes the post by
+      post_text     TEXT NOT NULL DEFAULT '',       -- the post as it was proposed; a changed post is not boosted
+      post_url      TEXT,
+      post_image    TEXT,
+      goal          TEXT NOT NULL,
+      reason        TEXT,
+      proposed_by   TEXT NOT NULL,                  -- agent
+      budget_cents  INT NOT NULL CHECK (budget_cents > 0), -- for the whole boost, the most it can cost
+      days          INT NOT NULL CHECK (days > 0),
+      country       TEXT NOT NULL DEFAULT 'MN',
+      age_min       INT NOT NULL DEFAULT 18,
+      age_max       INT NOT NULL DEFAULT 65,
+      rev           INT NOT NULL DEFAULT 1,         -- goes up with every change; an approval names the one it saw
+      status        TEXT NOT NULL DEFAULT 'pending', -- pending | starting | running | unknown | stopped | finished | declined | failed
+      decided_by    TEXT,
+      decided_at    TIMESTAMPTZ,
+      end_at        TIMESTAMPTZ,
+      stopped_at    TIMESTAMPTZ,
+      ad_account    TEXT,
+      campaign_id   TEXT,
+      adset_id      TEXT,
+      ad_id         TEXT,
+      spend_cents   INT,
+      reach         INT,
+      chats         INT,
+      delivery      TEXT,
+      synced_at     TIMESTAMPTZ,
+      error         TEXT,
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    -- One open proposal or boost per post, whatever is pressed and however often.
+    CREATE UNIQUE INDEX IF NOT EXISTS agency_boosts_open_uq ON agency_boosts (post_id) WHERE status IN ('pending','starting','running','unknown');
     CREATE TABLE IF NOT EXISTS bot_assets (
       key            TEXT PRIMARY KEY,             -- page_id:file:sha1 -> reusable Messenger attachment_id
       attachment_id  TEXT NOT NULL,

@@ -1,6 +1,6 @@
 // The living part of the office: refreshes the scene, opens the sheets and sends decisions. Every decision
 // goes to the same routes as the approvals page; nothing is approved without a press on a labelled button.
-import { scene, walker, handsLine, postSheet, agentSheet, chatList, waitSheet, daySheet, slides, storySheet, approveLabel } from './office-scene.js';
+import { scene, walker, handsLine, postSheet, agentSheet, chatList, waitSheet, daySheet, slides, storySheet, approveLabel, boostSheet } from './office-scene.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const root = $('#of-scene'); const dlg = $('#of-dlg'); const box = $('#of-box'); const toast = $('#of-toast');
@@ -35,6 +35,7 @@ async function refresh() {
   const next = await call('/admin/office/data');
   const more = next.pending - data.pending;
   data = next; loadedAt = performance.now(); draw();
+  if (open?.kind === 'boosts' && !busy && !$('[data-p]:not([data-p="main"]):not([hidden])', box)) paintBoosts();
   if (chatOpen() && data.agents.find((a) => a.key === open.key)?.unread) loadChat().catch(() => {});
   if (more > 0 && !open) say(`Шинэ пост ирлээ. Нийт ${next.pending} пост хүлээж байна.`);
 }
@@ -155,6 +156,36 @@ box.addEventListener('input', (e) => { if (e.target.id === 'of-text') { unsent.s
 // Enter sends where there is a real keyboard; Shift and Enter makes a new line.
 box.addEventListener('keydown', (e) => { if (e.target.id === 'of-text' && e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); sendChat(e.target.value); } });
 
+// ---------- Boosts. The sheet always shows the newest data; an approval sends back the amounts it showed.
+function paintBoosts() {
+  const html = boostSheet(data);
+  if (open?.kind === 'boosts') { open.data = data; if (open.html === html) return; const y = $('.of-body', box)?.scrollTop || 0; open.html = html; box.innerHTML = html; $('.of-body', box)?.scrollTo(0, y); return; }
+  open = { opener: open?.opener, data }; show('boosts', html, { html });
+}
+async function boost(b, path, body, wait) {
+  if (busy) return;
+  busy = true; $('.of-err', box)?.remove();
+  const buttons = [...box.querySelectorAll('button')].filter((x) => !x.disabled); const was = b.textContent;
+  for (const x of buttons) x.disabled = true;
+  if (wait) b.textContent = wait;
+  let out; let bad;
+  try { out = await call(`/admin/office/boosts/${path}`, body); } catch (e) { bad = e; }
+  await refresh().catch(() => {});
+  busy = false;
+  if (open?.kind === 'boosts') {
+    for (const x of buttons) x.disabled = false;
+    b.textContent = was;
+    if (!bad) open.html = '';
+    paintBoosts(); // after a refusal too, when something changed meanwhile
+  }
+  if (!bad) say(out.message); else if (open?.kind === 'boosts') fail(bad); else say(bad.message);
+}
+box.addEventListener('submit', (e) => {
+  const f = e.target.closest('.of-bf'); if (!f) return;
+  e.preventDefault();
+  boost($('[type="submit"]', f), `${f.dataset.v}/change`, { rev: f.dataset.rev, ...Object.fromEntries(new FormData(f)) });
+});
+
 // The approved poster moves from the sheet to its day on the wall.
 async function fly(img, date) {
   const slot = $(`[data-day="${CSS.escape(date)}"]`, root);
@@ -196,7 +227,13 @@ const approve = () => {
 };
 
 const ACT = {
-  agent(b) { const k = b.dataset.v; if (k === 'manager' && data.posts.length && !data.agents.find((a) => a.key === k)?.unread) showPost(0); else showAgent(k); },
+  agent(b) { const k = b.dataset.v; if (k === 'manager' && data.posts.length && !data.agents.find((a) => a.key === k)?.unread) showPost(0); else if (k === 'analyst' && data.boosts?.pending.length && !data.agents.find((a) => a.key === k)?.unread) paintBoosts(); else showAgent(k); },
+  boosts() { paintBoosts(); },
+  bpanel(b) { const li = b.closest('[data-boost]'); for (const n of li.querySelectorAll('[data-p]')) n.hidden = n.dataset.p !== b.dataset.v; li.querySelector(`[data-p="${b.dataset.v}"]`)?.querySelector('input, button')?.focus(); },
+  bok(b) { boost(b, `${b.dataset.v}/approve`, { rev: b.dataset.rev, cents: b.dataset.cents, days: b.dataset.days }, 'Эхлүүлж байна…'); },
+  bno(b) { boost(b, `${b.dataset.v}/decline`, { go: '1' }); },
+  bstop(b) { boost(b, `${b.dataset.v}/stop`, { go: '1' }, 'Зогсоож байна…'); },
+  bfind(b) { boost(b, 'suggest', { go: '1' }, 'Analyst сонгож байна…'); },
   tab(b) { showAgent(open.key, b.dataset.v); },
   talk(b) { showAgent(b.dataset.v, 'chat'); },
   ask(b) { sendChat(b.textContent); },
