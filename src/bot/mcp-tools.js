@@ -55,6 +55,23 @@ export function registerBotTools(server, { wrap, resolvePages }) {
     annotations: { readOnlyHint: true },
   }, wrap(async ({ brand, limit = 50 }) => ({ leads: await botStore.listLeads({ brand, limit }) })));
 
+  server.registerTool('update_lead', {
+    title: 'Correct a lead\'s details',
+    description: 'Changes the name, phone, company or need of one lead; fields left out stay as they are. The lead\'s status, deal value and note are not touched, and nothing is sent to the customer.',
+    inputSchema: {
+      lead_id: z.number().int(),
+      name: z.string().trim().min(1).max(200).optional(),
+      phone: z.string().trim().min(1).max(40).optional(),
+      company: z.string().trim().min(1).max(200).optional(),
+      need: z.string().trim().min(1).max(500).optional(),
+    },
+  }, wrap(async ({ lead_id, ...fields }) => {
+    if (!Object.values(fields).some(Boolean)) throw new Error('Give at least one field to change');
+    const lead = await botStore.correctLead(lead_id, fields);
+    if (!lead) throw new Error(`Lead ${lead_id} not found`);
+    return { updated: true, lead };
+  }));
+
   server.registerTool('bot_reply_manual', {
     title: 'Send a manual reply in a Messenger conversation',
     description: 'Sends this exact text to the customer as the Page, and pauses the bot in that chat for 24 hours. Only within 24 hours of the customer\'s last message (Messenger policy).',
