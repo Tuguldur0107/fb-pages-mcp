@@ -59,3 +59,12 @@ export function createOfficeStore(pool) {
     },
   };
 }
+
+/** After the owner's last decision the Manager no longer waits, so its desk stops saying that posts do. */
+export async function settleManager({ office, drafts }) {
+  if (await drafts.countPending()) return false;
+  const row = (await office.list()).find((x) => x.agent === 'manager');
+  if (row?.status !== 'waiting') return false;
+  await office.setStatus('manager', { status: 'done', task: 'Бүх пост шийдэгдсэн' });
+  return true;
+}

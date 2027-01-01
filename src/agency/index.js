@@ -9,7 +9,7 @@ import { publishPost, publishReel, checkScheduleWindow, listPosts, postInsights,
 import { publicUrl, imageThumb } from '../media.js';
 import { botNotify, botStore } from '../bot/index.js';
 import { createDraftStore, createApprovals } from './drafts.js';
-import { createOfficeStore, AGENTS } from './office.js';
+import { createOfficeStore, settleManager, AGENTS } from './office.js';
 import { createOpsStore, createOpsAgents } from './ops.js';
 import { createTalkStore } from './talk.js';
 import { createStudyStore, createStudies } from './study.js';
@@ -27,6 +27,7 @@ export const approvals = createApprovals({
   checkWindow: checkScheduleWindow,
   notify: botNotify,
   adminUrl: config.baseUrl,
+  onDecided: () => settleManager({ office: officeStore, drafts: draftStore }),
 });
 
 /** Saves PNG bytes under the public media folder and returns the https URL Meta can fetch. */
