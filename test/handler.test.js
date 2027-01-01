@@ -54,6 +54,14 @@ test('handoff pauses the chat for 24h, notifies, and falls back to the handoff t
   assert.equal(d.llm.calls.length, 1);
 });
 
+test('handoff alert links to the chat on the dashboard', async () => {
+  const d = deps([{ text: '', actions: [{ name: 'handoff_to_human', input: { reason: 'x' } }] }], { adminUrl: 'https://dash.example' });
+  await handleEvent(msg('m1', 'Хүнтэй ярья'), d);
+  const note = d.notify.notes.find((n) => n.includes('Хүн хэрэгтэй'));
+  assert.ok(note.includes(`https://dash.example/admin/c/${d.store.s.convs[0].id}\n`));
+  assert.ok(!note.includes('Page Inbox'));
+});
+
 test('pause expires: bot answers again after paused_until', async () => {
   let t = Date.now();
   const d = deps([{ text: '', actions: [{ name: 'handoff_to_human', input: { reason: 'x' } }] }, { text: 'Буцаад ирлээ' }], { now: () => new Date(t) });

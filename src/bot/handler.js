@@ -226,6 +226,8 @@ export async function handleEvent(ev, deps) {
 
   const result = { replied: !!text, actions: [...names] };
   const who = `${brand.name} · PSID ${ev.psid}`;
+  // Staff alerts link to the chat itself, so the person who sees one can answer straight away.
+  const answerAt = deps.adminUrl ? `Хариулах: ${deps.adminUrl}/admin/c/${conv.id}\n` : 'Page Inbox-оос хариулна уу. ';
 
   for (const a of out.actions.filter((x) => x.name === 'save_lead')) {
     if (isGreeting(ev.text)) continue;
@@ -263,12 +265,12 @@ export async function handleEvent(ev, deps) {
   if (handoff) {
     await store.addEvent(conv.id, 'handoff', { question: ev.text, detail: handoff.input?.reason || null });
     await store.setStatus(conv.id, 'human', pauseUntil);
-    await notify.send(`🙋 Хүн хэрэгтэй (${who})\nШалтгаан: ${handoff.input?.reason || '-'}\nХэрэглэгч: ${ev.text}\nPage Inbox-оос хариулна уу. Бот энэ ярианд ${deps.pauseHours} цаг дуугүй.`);
+    await notify.send(`🙋 Хүн хэрэгтэй (${who})\nШалтгаан: ${handoff.input?.reason || '-'}\nХэрэглэгч: ${ev.text}\n${answerAt}Бот энэ ярианд ${deps.pauseHours} цаг дуугүй.`);
   } else if (promisesStaff(text) && !names.has('save_lead') && !(await store.hasMessageSince(conv.id, 'system', STAFF_ALERT_MARKER, dayAgo))) {
     // The bot told the customer a person will answer but handed nothing over: tell staff, at most once a day per chat.
     // The bot keeps answering.
     await store.addMessage(conv.id, 'system', STAFF_ALERT_MARKER);
-    await notify.send(`🙋 Ажилтны хариу хүлээж байна (${who})\nХэрэглэгч: ${ev.text}\nБот: ${text}\nPage Inbox-оос хариулна уу. Бот энэ ярианд хариулсаар байна.`);
+    await notify.send(`🙋 Ажилтны хариу хүлээж байна (${who})\nХэрэглэгч: ${ev.text}\nБот: ${text}\n${answerAt}Бот энэ ярианд хариулсаар байна.`);
     result.staffAlerted = true;
   }
   return result;

@@ -1,10 +1,12 @@
 // /admin: server-rendered dashboard to watch and steer the Messenger bot.
-// Login with MCP_SECRET; the session is an HMAC-signed, HttpOnly cookie (12 hours).
+// Login with MCP_SECRET; the session is an HMAC-signed, HttpOnly cookie (30 days). Deleting
+// customer data and changing accounts also need a login from the last 12 hours.
 // POST forms are protected by SameSite=Strict cookies plus an Origin/Referer check.
 // Look and feel lives in src/admin/ui.js; every value from the database goes through esc().
 import crypto from 'node:crypto';
 import express from 'express';
 import { costUsd } from './bot/pricing.js';
+import { replyWindowLeft } from './bot/actions.js';
 import { brandForPage } from './bot/brands.js';
 import { LEAD_STATUSES, LEAD_STATUS_KEYS, responseStats, minutesLabel, mnt } from './bot/metrics.js';
 import { ICE_ANSWER_DRAFTS, getIceAnswers, saveIceAnswers } from './bot/settings.js';
@@ -16,11 +18,14 @@ import { DRAFT_STATUSES } from './agency/drafts.js';
 
 export { barChart } from './admin/ui.js';
 
-const SESSION_HOURS = 12;
+const SESSION_HOURS = 30 * 24;
+const FRESH_HOURS = 12; // sensitive changes need a login at most this old
 const COOKIE = 'admin_session';
 const ROLE = { user: 'Харилцагч', assistant: 'Бот', staff: 'Ажилтан', system: 'Систем' };
 const KIND = { unknown: ['Мэдлэгт алга', 'bot'], handoff: ['Ажилтанд шилжсэн', 'human'], cap: ['AI хязгаар', 'bad'] };
 const DAY = 86_400_000;
+// A form that arrives without a pressed button changes nothing.
+const NO_DECISION = 'Аль товч дарсан нь тодорхойгүй тул юу ч өөрчлөөгүй. «Батлах» эсвэл «Татгалзах» товчийг дарна уу.';
 const FB_ICON = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M24 12a12 12 0 1 0-13.9 11.9v-8.4h-3V12h3V9.4c0-3 1.8-4.7 4.5-4.7 1.3 0 2.7.2 2.7.2v3h-1.5c-1.5 0-2 .9-2 1.9V12h3.4l-.5 3.5h-2.9v8.4A12 12 0 0 0 24 12z"/></svg>';
 const FB_MSG = {
   pending: '<div class="flash ok">Хүсэлт тань эзэмшигчид очлоо. Баталсны дараа Facebook-ээр дахин нэвтэрнэ үү.</div>',
@@ -30,6 +35,19 @@ const FB_MSG = {
 };
 
 const sumCost = (rows) => rows.reduce((a, u) => a + (costUsd(u.model, u.input_tokens, u.output_tokens) || 0), 0);
+
+// The page to open after login: only our own /admin pages, never another site or the login page itself.
+export function safeNext(v) {
+  const s = String(v || '');
+  if (!/^\/admin(?=[/?])/.test(s) || s.length > 300 || /[\\\s\u0000-\u001f]/.test(s)) return '';
+  let u;
+  try { u = new URL(s, 'http://local.invalid'); } catch { return ''; }
+  if (u.host !== 'local.invalid' || !/^\/admin(\/|$)/.test(u.pathname) || /^\/admin\/(login|logout)(\/|$)/.test(u.pathname)) return '';
+  return u.pathname + u.search;
+}
+const loginUrl = (params) => { const p = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString(); return `/admin/login${p ? `?${p}` : ''}`; };
+const hoursMinutes = (ms) => { const m = Math.floor(ms / 60_000); return m >= 60 ? `${Math.floor(m / 60)} цаг ${m % 60} мин` : `${Math.max(1, m)} мин`; };
+
 const money = (v, d = 2) => `$${Number(v || 0).toFixed(d)}`;
 
 // The last n local days (YYYY-MM-DD), oldest first.
@@ -62,15 +80,16 @@ export function createAdminRouter(deps) {
   };
   const back = (res, url, kind, msg) => res.redirect(303, `${url}${url.includes('?') ? '&' : '?'}${kind}=${encodeURIComponent(msg)}`);
 
-  // Session cookie: "<expiry>.<user id>.<signature>". User 0 is the owner who logs in with MCP_SECRET.
-  const sign = (payload) => crypto.createHmac('sha256', sessionKey).update(`admin:${payload}`).digest('base64url');
+  // Session cookie: "<expiry>.<user id>.<signature>". User 0 is the owner who logs in with MCP_SECRET;
+  // that signature also covers the secret, so a new MCP_SECRET ends the owner's old sessions.
+  const sign = (payload) => crypto.createHmac('sha256', sessionKey).update(`admin:${payload}${payload.endsWith('.0') ? `:${secret}` : ''}`).digest('base64url');
   const makeSession = (uid) => { const p = `${Date.now() + SESSION_HOURS * 3600_000}.${uid}`; return `${p}.${sign(p)}`; };
   const readSession = (v) => {
     const [exp, uid, sig] = String(v || '').split('.');
     if (!exp || !uid || !sig || !/^\d+$/.test(uid)) return null;
     const want = Buffer.from(sign(`${exp}.${uid}`)); const got = Buffer.from(sig);
     if (want.length !== got.length || !crypto.timingSafeEqual(want, got) || Number(exp) <= Date.now()) return null;
-    return Number(uid);
+    return { uid: Number(uid), loggedInAt: Number(exp) - SESSION_HOURS * 3600_000 };
   };
   const cookieOf = (req) => (req.headers.cookie || '').split(';').map((c) => c.trim()).find((c) => c.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
   const setCookie = (res, value, maxAge) => res.setHeader('Set-Cookie',
@@ -103,10 +122,10 @@ export function createAdminRouter(deps) {
   r.get('/admin/login', (req, res) => res.send(bare('Нэвтрэх', `<div class="login"><div class="card">
     <div class="brand" style="padding:0 0 18px"><div class="logo">C</div><div><b>Chipmo</b><span>Messenger ботын удирдлага</span></div></div>
     ${req.query.err === 'locked' ? '<div class="flash err">Олон удаа буруу оролдлоо. 15 минутын дараа дахин оролдоно уу.</div>' : req.query.err ? '<div class="flash err">Нэвтрэх нэр эсвэл нууц үг буруу байна.</div>' : ''}
-    ${FB_MSG[req.query.fb] || ''}
-    ${fbLogin?.appId ? `<a class="btn fb" href="/admin/login/facebook" style="width:100%;justify-content:center;background:#1877f2;color:#fff">${FB_ICON}Facebook-ээр нэвтрэх</a>
+    ${FB_MSG[req.query.fb] || ''}${req.query.again ? '<div class="flash ok">Энэ үйлдлийг хийхийн өмнө аюулгүй байдлын үүднээс дахин нэвтэрнэ үү.</div>' : ''}
+    ${fbLogin?.appId ? `<a class="btn fb" href="/admin/login/facebook${safeNext(req.query.next) ? `?next=${encodeURIComponent(safeNext(req.query.next))}` : ''}" style="width:100%;justify-content:center;background:#1877f2;color:#fff">${FB_ICON}Facebook-ээр нэвтрэх</a>
     <div class="muted" style="text-align:center;margin:14px 0 10px;font-size:13px">эсвэл нэвтрэх нэр, нууц үгээр</div>` : ''}
-    <form method="post" action="/admin/login" class="stack">
+    <form method="post" action="/admin/login" class="stack">${safeNext(req.query.next) ? `<input type="hidden" name="next" value="${esc(safeNext(req.query.next))}">` : ''}
     <label class="field"><span>Нэвтрэх нэр</span><input name="username" autocomplete="username" autocapitalize="none" autofocus><small>Эзэмшигч MCP_SECRET-ээр нэвтрэхдээ хоосон орхино.</small></label>
     <label class="field"><span>Нууц үг</span><input type="password" name="secret" autocomplete="current-password" required></label>
     <button style="width:100%;justify-content:center">Нэвтрэх</button></form></div></div>`)));
@@ -123,7 +142,9 @@ export function createAdminRouter(deps) {
   r.get('/admin/login/facebook', (req, res) => {
     if (!fbLogin?.appId) return res.redirect(303, '/admin/login');
     const state = crypto.randomBytes(16).toString('hex');
-    res.setHeader('Set-Cookie', `${FB_STATE}=${state}; Path=/admin/login; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);
+    // The page asked for before login travels with the state, in this browser's cookie only.
+    const next = safeNext(req.query.next);
+    res.setHeader('Set-Cookie', `${FB_STATE}=${state}${next ? `.${Buffer.from(next).toString('base64url')}` : ''}; Path=/admin/login; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);
     // A Business-type Meta app refuses a dialog that asks only for public_profile ("This app needs at least
     // one supported permission"), so it also asks for pages_show_list, which the app already uses to connect
     // pages. Only /me (id, name) is ever read. With a Facebook Login for Business configuration, its id wins.
@@ -133,7 +154,8 @@ export function createAdminRouter(deps) {
   });
   r.get('/admin/login/facebook/callback', wrap(async (req, res) => {
     const key = req.ip || 'x';
-    const want = cookieNamed(req, FB_STATE) || '';
+    const [want, nextB64 = ''] = (cookieNamed(req, FB_STATE) || '').split('.');
+    const next = safeNext(Buffer.from(nextB64, 'base64url').toString()) || '/admin';
     const got = String(req.query.state || '');
     res.setHeader('Set-Cookie', `${FB_STATE}=; Path=/admin/login; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
     if (!fbLogin?.appId) return res.redirect(303, '/admin/login');
@@ -159,7 +181,7 @@ export function createAdminRouter(deps) {
       req.user = u;
       await log(req, 'login', null, 'facebook');
       res.append('Set-Cookie', `${COOKIE}=${makeSession(u.id)}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_HOURS * 3600}`);
-      return res.send(bare('Нэвтэрч байна', `<meta http-equiv="refresh" content="0;url=/admin"><div class="login"><div class="card"><p>Нэвтэрлээ. <a href="/admin">Үргэлжлүүлэх</a></p></div></div>`));
+      return res.send(bare('Нэвтэрч байна', `<meta http-equiv="refresh" content="0;url=${esc(next)}"><div class="login"><div class="card"><p>Нэвтэрлээ. <a href="${esc(next)}">Үргэлжлүүлэх</a></p></div></div>`));
     }
     if (u?.pending) return res.redirect(303, '/admin/login?fb=pending');
     if (u) return res.redirect(303, '/admin/login?fb=off');
@@ -173,7 +195,8 @@ export function createAdminRouter(deps) {
 
   r.post('/admin/login', wrap(async (req, res) => {
     const key = req.ip || 'x';
-    if (limiter.blocked(key)) return res.redirect(303, '/admin/login?err=locked');
+    const next = safeNext(req.body.next);
+    if (limiter.blocked(key)) return res.redirect(303, loginUrl({ err: 'locked', next }));
     const username = String(req.body.username || '').trim();
     const password = String(req.body.secret || '');
     let user = null;
@@ -184,18 +207,32 @@ export function createAdminRouter(deps) {
       const u = await store.getUserForLogin(username);
       if (u?.active && u.password_hash && verifyPassword(password, u.password_hash)) { user = u; await store.touchLogin(u.id); }
     }
-    if (!user) { limiter.fail(key); return res.redirect(303, '/admin/login?err=1'); }
+    if (!user) { limiter.fail(key); return res.redirect(303, loginUrl({ err: '1', next })); }
     limiter.reset(key);
     req.user = user;
     await log(req, 'login');
     setCookie(res, makeSession(user.id), SESSION_HOURS * 3600);
-    return res.redirect(303, '/admin');
+    return res.redirect(303, next || '/admin');
   }));
 
   // Every other /admin page needs a session of an active account.
-  r.use('/admin', async (req, res, next) => {
-    const uid = readSession(cookieOf(req));
-    if (uid === null) return res.redirect(303, '/admin/login');
+  // Where to come back to after login: the page itself, or the page a form was sent from.
+  const pageOf = (req) => {
+    if (req.method === 'GET') return req.originalUrl;
+    try { const u = new URL(req.get('referer')); return u.pathname + u.search; } catch { return ''; }
+  };
+  r.use('/admin', async (req, res, go) => {
+    const session = readSession(cookieOf(req));
+    const next = safeNext(pageOf(req));
+    if (!session) {
+      // A link opened from another site (Telegram Web) arrives without the SameSite=Strict cookie: open the
+      // same address once more from here, where the browser does send it.
+      if (req.method === 'GET' && next && !cookieOf(req) && req.get('sec-fetch-site') === 'cross-site') {
+        return res.send(bare('Нээж байна', `<meta http-equiv="refresh" content="0;url=${esc(next)}"><div class="login"><div class="card"><p>Нээж байна. <a href="${esc(next)}">Үргэлжлүүлэх</a></p></div></div>`));
+      }
+      return res.redirect(303, loginUrl({ next }));
+    }
+    const { uid } = session;
     if (uid === 0) req.user = OWNER;
     else {
       const u = await store.getUser(uid).catch(() => null);
@@ -203,7 +240,8 @@ export function createAdminRouter(deps) {
       req.user = u;
     }
     res.locals.user = req.user;
-    return next();
+    res.locals.fresh = Date.now() - session.loggedInAt < FRESH_HOURS * 3600_000;
+    return go();
   });
 
   // Owner-only areas: settings, pages, accounts, the audit log, deleting customer data.
@@ -211,6 +249,11 @@ export function createAdminRouter(deps) {
     : res.status(403).send(layout('Эрх хүрэлцэхгүй', `<div class="card">${empty(icon.help, 'Энэ хэсэг зөвхөн эзэмшигчид', 'Эрх хэрэгтэй бол эзэмшигчээс асууна уу.')}</div>`, { user: req.user })));
   for (const path of ['/admin/approvals', '/admin/auto', '/admin/pages', '/admin/users', '/admin/audit', '/admin/notify', '/admin/files']) r.use(path, ownerOnly);
   r.use('/admin/c/:id/delete', ownerOnly);
+  // A phone stays logged in for a month, so these also need a recent login.
+  const freshLogin = (req, res, next) => (req.method !== 'POST' || res.locals.fresh ? next()
+    : res.redirect(303, loginUrl({ again: '1', next: safeNext(pageOf(req)) })));
+  r.use('/admin/c/:id/delete', freshLogin);
+  r.use('/admin/users', freshLogin);
 
   r.post('/admin/logout', async (req, res) => { await log(req, 'logout'); setCookie(res, '', 0); res.redirect(303, '/admin/login'); });
 
@@ -319,10 +362,16 @@ export function createAdminRouter(deps) {
     if (selId) {
       const c = await store.getConversation(selId);
       if (!c) return res.status(404).send(layout('Олдсонгүй', empty(icon.chat, 'Чат олдсонгүй'), { active: 'chats' }));
-      const [msgs, leads] = await Promise.all([store.recentMessages(selId, 200), store.listLeads({ limit: 200 })]);
+      const [msgs, leads, lastAt] = await Promise.all([store.recentMessages(selId, 200), store.listLeads({ limit: 200 }), store.lastUserMessageAt(selId)]);
       const pageName = pages.find((p) => p.id === c.page_id)?.name || c.page_id;
       const myLeads = leads.filter((l) => l.page_id === c.page_id && l.psid === c.psid);
       title = custName(c);
+      // Messenger takes a reply only within 24 hours of the customer's last message: say so before anyone types.
+      const left = replyWindowLeft(lastAt);
+      const phone = myLeads.find((l) => l.phone)?.phone;
+      const composer = left ? `<div class="window${left < 3 * 3600_000 ? ' soon' : ''}">Хариулах хугацаа: ${esc(hoursMinutes(left))} үлдлээ</div>
+        <form class="composer" method="post" action="/admin/c/${selId}/reply"><textarea name="text" rows="1" maxlength="2000" required placeholder="Пэйжийн нэрээр хариу бичих…" title="⌘/Ctrl + Enter дарж илгээнэ"></textarea><button aria-label="Илгээх">${icon.send}<span class="hide-m">Илгээх</span></button></form>`
+        : `<div class="window closed"><b>Хариулах хугацаа дууссан.</b> Харилцагч сүүлийн 24 цагт бичээгүй тул Messenger хариу илгээхийг зөвшөөрөхгүй. Дахин бичмэгц энд хариулж болно.${phone ? ` Утас: <a href="tel:${esc(String(phone).replace(/[^\d+]/g, ''))}">${esc(phone)}</a>` : ''}</div>`;
       convPane = `<div class="card convpane">
         <div class="convhead"><a class="iconbtn only-m" href="/admin/conversations${qsOf()}" aria-label="Буцах">${icon.back}</a>${avatar(c.psid || c.id, String(c.id).slice(-2))}
           <div class="who"><b>${esc(custName(c))}</b> ${shortPill(c)}<div class="muted">${esc(pageName)}${c.status === 'human' && c.paused_until ? ` · бот ${esc(t(c.paused_until).slice(11))} хүртэл зогссон` : ''}</div></div>
@@ -331,8 +380,8 @@ export function createAdminRouter(deps) {
     : `<form class="inline" method="post" action="/admin/c/${selId}/pause"><button class="sec"><span class="hide-m">Ботыг 24 цаг зогсоох</span><span class="only-m">Бот зогсоох</span></button></form>`}</div></div>
         ${myLeads.length ? `<div class="leadbar"><b>Лид:</b> ${myLeads.map((l) => `${esc(l.name || '-')} · ${esc(l.phone || '-')} · ${esc(l.company || '-')} · ${esc(l.need || '')} <span class="muted">${esc(t(l.created_at))}</span>`).join('<br>')}</div>` : ''}
         <div class="msgs">${msgs.map((m) => `<div class="msg ${esc(m.role)}"><span class="meta">${esc(ROLE[m.role] || m.role)}${m.author ? ` · ${esc(m.author)}` : ''} · ${esc(t(m.created_at))}</span>${esc(m.text)}</div>`).join('') || empty(icon.chat, 'Мессеж алга')}</div>
-        <form class="composer" method="post" action="/admin/c/${selId}/reply"><textarea name="text" rows="1" maxlength="2000" required placeholder="Пэйжийн нэрээр хариу бичих…" title="⌘/Ctrl + Enter дарж илгээнэ"></textarea><button aria-label="Илгээх">${icon.send}<span class="hide-m">Илгээх</span></button></form>
-        <details class="danger"><summary>Илгээсний дараа бот 24 цаг зогсоно. Харилцагч сүүлийн 24 цагт бичсэн байх ёстой. · Бусад үйлдэл</summary>
+        ${composer}
+        <details class="danger"><summary>${left ? 'Илгээсний дараа бот 24 цаг зогсоно. · ' : ''}Бусад үйлдэл</summary>
           ${req.user?.role !== 'owner' ? '<span>Харилцагчийн өгөгдлийг зөвхөн эзэмшигч устгана.</span>' : `<form method="post" action="/admin/c/${selId}/delete" onsubmit="return confirm('Энэ харилцагчийн бүх мессеж, лидийг бүрмөсөн устгах уу? Буцаах боломжгүй.')" class="row" style="margin-top:6px">
           <button class="danger">Харилцагчийн өгөгдлийг устгах</button><span>Зөвхөн харилцагч устгуулахыг хүссэн үед.</span></form>`}</details></div>`;
     }
@@ -637,7 +686,8 @@ export function createAdminRouter(deps) {
         <input type="password" name="password" autocomplete="new-password" placeholder="Шинэ нууц үг (заавал биш)" aria-label="Шинэ нууц үг">
         <label class="row muted" style="gap:6px;white-space:nowrap"><input type="checkbox" name="active" style="width:auto"${u.active ? ' checked' : ''}>Идэвхтэй</label>
         <button class="sec">Хадгалах</button></form></td></tr>`;
-    await page(res, 'Ажилтнууд', `${flash(req.query)}<div class="stack">${askCard}
+    const again = res.locals.fresh ? '' : `<div class="note">Ажилтны эрх өөрчлөхөд дахин нэвтэрсэн байх шаардлагатай. <a href="${loginUrl({ again: '1', next: '/admin/users' })}">Дахин нэвтрэх</a></div>`;
+    await page(res, 'Ажилтнууд', `${flash(req.query)}<div class="stack">${again}${askCard}
       <div class="card"><h3>Ажилтан нэмэх</h3><form method="post" action="/admin/users" class="leadform" style="grid-template-columns:repeat(4,minmax(120px,1fr)) auto">
         <input name="name" required maxlength="60" placeholder="Нэр (Сүхбат)" aria-label="Нэр">
         <input name="username" required maxlength="40" pattern="[a-zA-Z0-9._\-]{3,40}" autocapitalize="none" placeholder="Нэвтрэх нэр (sukhbat)" aria-label="Нэвтрэх нэр">
@@ -677,6 +727,7 @@ export function createAdminRouter(deps) {
   r.post('/admin/users/:id/decide', wrap(async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) return res.status(400).send('Bad id');
+    if (!['approve', 'reject'].includes(req.body.decision)) return back(res, '/admin/users', 'err', NO_DECISION);
     const approve = req.body.decision === 'approve';
     const role = ['owner', 'staff'].includes(req.body.role) ? req.body.role : 'staff';
     const ok = await store.decideUser(id, { approve, role: approve ? role : null });
@@ -832,7 +883,10 @@ export function createAdminRouter(deps) {
   r.get('/admin/approvals', wrap(async (req, res) => {
     if (!agency) return page(res, 'Зөвшөөрөл', `<div class="card">${empty(icon.approve, 'Агентлаг тохируулаагүй байна')}</div>`, { active: 'approvals' });
     const tab = DRAFT_STATUSES[req.query.status] ? req.query.status : 'pending';
-    const [rows, pages] = await Promise.all([agency.drafts.list({ status: tab, limit: 50 }), listPages().catch(() => [])]);
+    // ?post=12 (the link in a Telegram alert) puts that post first, whatever its status is by now.
+    const postId = /^\d{1,9}$/.test(String(req.query.post || '')) ? Number(req.query.post) : null;
+    const [list, pages, asked] = await Promise.all([agency.drafts.list({ status: tab, limit: 50 }), listPages().catch(() => []), postId ? agency.drafts.get(postId) : null]);
+    const rows = asked ? [asked, ...list.filter((d) => d.id !== asked.id)] : list;
     const pageName = new Map(pages.map((p) => [p.id, p.name]));
     const tabs = `<div class="chips">${Object.entries(DRAFT_STATUSES).map(([k, l]) => `<a class="chip${k === tab ? ' on' : ''}" href="/admin/approvals?status=${k}">${esc(l)}</a>`).join('')}</div>`;
     const imgs = (d) => (d.video_url ? `<video src="${esc(d.video_url)}" controls preload="metadata" playsinline></video>`
@@ -841,10 +895,13 @@ export function createAdminRouter(deps) {
     const draftLabel = (d) => (d.status === 'published' && d.result?.scheduled && d.schedule_at && new Date(d.schedule_at) > new Date()
       ? `Товлогдсон · ${t(d.schedule_at)}` : d.status === 'published' ? 'Нийтэлсэн' : DRAFT_STATUSES[d.status] || d.status);
     const criticLine = (c) => (c ? `Шүүмжлэгч: ${esc(c.score)}/10${c.notes ? ` · ${esc(c.notes)}` : ''}` : '');
-    const card = (d) => `<div class="card"><div class="draft"><div class="thumbs">${imgs(d)}</div><div class="stack">
+    // The form's first submit button is a disabled one: browsers press the first one when Enter is hit in a
+    // field, so Enter does nothing here and only a real press of Батлах or Татгалзах decides.
+    const card = (d) => `<div class="card" id="draft-${esc(d.id)}"><div class="draft"><div class="thumbs">${imgs(d)}</div><div class="stack">
       <div class="row"><b>#${esc(d.id)} · ${esc(pageName.get(d.page_id) || d.brand || d.page_id)}${d.video_url ? ' · Reel' : ''}</b><span class="pill">${esc(draftLabel(d))}</span><span class="muted" style="margin-left:auto">${esc(rel(d.created_at))}</span></div>
       ${d.idea ? `<div class="muted">Санаа: ${esc(d.idea)}</div>` : ''}${d.critic ? `<div class="muted">${criticLine(d.critic)}</div>` : ''}
       ${d.status === 'pending' ? `<form method="post" action="/admin/approvals/${esc(d.id)}" class="stack">
+        <button type="submit" disabled aria-hidden="true" style="display:none"></button>
         <label class="field"><span>Caption</span><textarea name="caption" maxlength="5000">${esc(d.caption)}</textarea></label>
         <label class="field"><span>Нийтлэх цаг (Улаанбаатар). Хоосон бол батлахад шууд нийтэлнэ.</span><input type="datetime-local" name="schedule_at" value="${esc(toLocal(d.schedule_at))}"></label>
         <label class="field"><span>Татгалзах шалтгаан (агентууд дараагийн удаа засна)</span><input name="note" maxlength="500"></label>
@@ -863,6 +920,7 @@ export function createAdminRouter(deps) {
     if (!agency || !Number.isInteger(id) || id <= 0) return res.status(400).send('Bad id');
     const by = req.user?.name || 'Эзэмшигч';
     try {
+      if (!['approve', 'reject'].includes(req.body.decision)) return back(res, '/admin/approvals', 'err', NO_DECISION);
       if (req.body.decision === 'reject') {
         await agency.approvals.reject(id, { by, note: String(req.body.note || '').slice(0, 500) });
         await log(req, 'draft_reject', `post ${id}`, req.body.note || null);
@@ -873,7 +931,7 @@ export function createAdminRouter(deps) {
       const scheduleAt = fromLocal(req.body.schedule_at);
       await agency.approvals.approve(id, { caption: caption.slice(0, 5000), scheduleAt, by });
       await log(req, 'draft_approve', `post ${id}`, scheduleAt ? `scheduled ${t(scheduleAt)}` : 'now');
-      return back(res, '/admin/approvals?status=published', 'ok', scheduleAt ? `#${id} пост ${t(scheduleAt)}-д нийтлэгдэхээр хуваарьт орлоо.` : `#${id} пост нийтлэгдлээ.`);
+      return back(res, '/admin/approvals', 'ok', scheduleAt ? `#${id} пост ${t(scheduleAt)}-д нийтлэгдэхээр хуваарьт орлоо.` : `#${id} пост нийтлэгдлээ.`);
     } catch (e) {
       return back(res, '/admin/approvals', 'err', e.message);
     }

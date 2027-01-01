@@ -90,7 +90,7 @@ test('approvals: only a reviewed draft enters the queue; approve publishes once;
   const d = await ap.submit({ pageId: '103941191433888', caption: 'Тооллого', imageUrls: ['https://x.example/a.png'], critic: goodCritic });
   assert.equal(d.brand, 'chipmo');
   assert.match(sent[0], /#1 \(Chipmo\)/);
-  assert.match(sent[0], /dash\.example\/admin\/approvals/);
+  assert.match(sent[0], /dash\.example\/admin\/approvals\?post=1$/m, 'the alert opens this post');
   assert.equal(published.length, 0, 'submitting never publishes');
 
   await assert.rejects(ap.approve(1, { caption: 'x', scheduleAt: new Date(Date.now() + 60_000), by: 'Эзэмшигч' }), /10 minutes/);
@@ -194,7 +194,7 @@ test('admin: office board and approval queue (owner approves, staff cannot)', as
 
     // 2026-12-22T20:00 in Ulaanbaatar is 12:00 UTC.
     const r = await t.post('/admin/approvals/1', { decision: 'approve', caption: 'Шинэ caption', schedule_at: '2026-12-22T20:00' }, owner);
-    assert.match(r.headers.get('location'), /status=published&ok=/);
+    assert.match(r.headers.get('location'), /^\/admin\/approvals\?ok=/, 'stays in the queue, ready for the next post');
     const [, id, v] = t.approveCalls[0];
     assert.equal(id, 1);
     assert.equal(v.caption, 'Шинэ caption');
@@ -213,6 +213,50 @@ test('admin: office board and approval queue (owner approves, staff cannot)', as
     assert.equal((await t.post('/admin/approvals/1', { decision: 'approve', caption: 'x' }, staff)).status, 403);
     assert.equal((await t.get('/admin/office', staff)).status, 200, 'staff can watch the office');
     assert.equal((await t.get('/admin/office/critic', staff)).status, 200, 'staff can see an agent history');
+  } finally { t.server.close(); }
+});
+
+// What a browser presses when Enter is hit in a text field: the form's first submit button, or nothing when it is disabled.
+const enterPresses = (formHtml) => {
+  const first = formHtml.match(/<button(?![^>]*type="button")[^>]*>/)?.[0] || '';
+  return / disabled/.test(first) ? null : first;
+};
+
+test('approvals: Enter in the reason field decides nothing; only a pressed button does', async () => {
+  const t = await startAdmin();
+  try {
+    const owner = await t.login({ secret: 's3cret' });
+    const html = await (await t.get('/admin/approvals', owner)).text();
+    const form = html.match(/<form method="post" action="\/admin\/approvals\/1"[\s\S]*?<\/form>/)[0];
+    assert.ok(form.includes('name="note"') && form.includes('value="approve"') && form.includes('value="reject"'));
+    assert.equal(enterPresses(form), null, 'Enter presses a disabled button, so nothing is sent');
+
+    // Even if a form arrives with no decision, or a strange one, nothing is published or rejected.
+    for (const decision of [undefined, '', 'yes']) {
+      const r = await t.post('/admin/approvals/1', { ...(decision === undefined ? {} : { decision }), caption: 'x', note: 'Өнгө нь буруу', schedule_at: '' }, owner);
+      assert.match(r.headers.get('location'), /^\/admin\/approvals\?err=/);
+    }
+    assert.deepEqual(t.approveCalls, []);
+    assert.equal(t.drafts.rows[0].status, 'pending');
+
+    await t.post('/admin/approvals/1', { decision: 'reject', caption: 'x', note: 'Өнгө нь буруу' }, owner);
+    assert.deepEqual(t.approveCalls, [['reject', 1, { by: 'Эзэмшигч', note: 'Өнгө нь буруу' }]]);
+  } finally { t.server.close(); }
+});
+
+test('approvals: the link in an alert opens that post first, also after it was decided', async () => {
+  const t = await startAdmin();
+  try {
+    const owner = await t.login({ secret: 's3cret' });
+    await t.drafts.create({ pageId: 'P1', brand: 'chipmo', caption: 'Хоёр дахь', imageUrls: [], critic: goodCritic });
+    let html = await (await t.get('/admin/approvals?post=2', owner)).text();
+    assert.ok(html.indexOf('id="draft-2"') > 0 && html.indexOf('id="draft-2"') < html.indexOf('id="draft-1"'));
+    assert.equal(html.split('id="draft-2"').length, 2, 'shown once');
+    await t.drafts.reject(2, { by: 'x', note: 'үгүй' });
+    html = await (await t.get('/admin/approvals?post=2', owner)).text();
+    assert.ok(html.includes('id="draft-2"') && !html.includes('action="/admin/approvals/2"'), 'a decided post is shown without buttons');
+    assert.equal((await t.get('/admin/approvals?post=99', owner)).status, 200);
+    assert.equal((await t.get('/admin/approvals?post=1;x', owner)).status, 200);
   } finally { t.server.close(); }
 });
 

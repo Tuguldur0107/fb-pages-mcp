@@ -54,7 +54,8 @@ const NAV = [
   ['users', '/admin/users', 'Ажилтнууд', icon.leads, true],
   ['audit', '/admin/audit', 'Бүртгэл', icon.check, true],
 ];
-const TABS = ['overview', 'chats', 'leads', 'questions'];
+// Phone tabs: the sections a person decides in. Approvals are the owner's, so staff get questions there instead.
+const tabKeys = (user) => ['overview', 'chats', 'leads', user?.role === 'owner' ? 'approvals' : 'questions'];
 
 const CSS = `
 :root{color-scheme:light;--bg:#F5F2ED;--surface:#fff;--surface-2:#F3EEE6;--border:#E7E1D7;--text:#14223B;--text-2:#5B6578;--accent:#E68425;--accent-ink:#14223B;--accent-soft:#FBE7D3;--link:#B4580D;--bubble:#14223B;--bubble-ink:#fff;
@@ -127,6 +128,7 @@ input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{out
 .msg.staff{background:var(--good-soft);color:var(--text);align-self:flex-end;border-bottom-right-radius:5px}
 .msg.system{align-self:center;background:transparent;color:var(--text-2);font-size:12px;padding:2px 8px}.msg.system .meta{display:none}
 .composer{border-top:1px solid var(--border);padding:12px 18px;display:flex;gap:10px;align-items:flex-end;background:var(--surface)}.composer textarea{resize:none;min-height:42px;max-height:160px}
+.window{padding:8px 18px 0;font-size:13px;color:var(--text-2);background:var(--surface);border-top:1px solid var(--border)}.window.soon{color:var(--warn);font-weight:600}.window+.composer{border-top:0;padding-top:8px}.window.closed{padding:14px 18px;background:var(--warn-soft);color:var(--text)}
 details.danger{padding:0 18px 12px;font-size:13px;color:var(--text-2)}details.danger summary{cursor:pointer;padding:6px 0}
 .tabs-m{display:none}
 .switch{display:flex;gap:12px;align-items:flex-start;cursor:pointer}.switch input{appearance:none;-webkit-appearance:none;width:42px;height:24px;border-radius:99px;background:var(--border);position:relative;flex:none;padding:0;border:0;cursor:pointer;transition:background .15s;margin-top:1px}
@@ -171,16 +173,18 @@ details.danger{padding:0 18px 12px;font-size:13px;color:var(--text-2)}details.da
  .app{grid-template-columns:1fr}.side{display:none}
  .top{padding:16px 16px 0}.top h1{font-size:22px}main{padding:14px 16px 96px}
  .tabs-m{display:flex;position:fixed;bottom:0;left:0;right:0;background:var(--surface);border-top:1px solid var(--border);z-index:10;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
- .tabs-m a{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10.5px;white-space:nowrap;color:var(--text-2);padding:4px 0}.tabs-m a.on{color:var(--link);font-weight:600}.tabs-m a:hover{text-decoration:none}
+ .tabs-m a{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10.5px;white-space:nowrap;color:var(--text-2);padding:4px 0}.tabs-m a{position:relative}.tabs-m .count{position:absolute;top:0;left:calc(50% + 5px);background:var(--bad);color:#fff;border-radius:10px;font-size:10px;font-weight:700;min-width:16px;text-align:center;padding:0 4px;line-height:16px}.tabs-m .count.dot{min-width:0;width:9px;height:9px;padding:0;top:3px}
+ .tabs-m a.on{color:var(--link);font-weight:600}.tabs-m a:hover{text-decoration:none}
  .inbox{grid-template-columns:1fr}.inbox .listpane{max-height:none}.inbox.has-conv .listpane{display:none}.inbox:not(.has-conv) .convpane{display:none}
  .inbox .convpane{height:calc(100vh - 170px)}.kpi .v{font-size:22px}.msg{max-width:88%}.convhead{padding:10px 12px;gap:8px}.convhead .av{display:none}.convhead button{padding:7px 10px;font-size:13px}
- .app{background:none}.leadbar,.msgs,.composer{padding-left:12px;padding-right:12px}
+ .app{background:none}.leadbar,.msgs,.composer,.window{padding-left:12px;padding-right:12px}
  .hide-m{display:none}.leadform{grid-template-columns:1fr 1fr;min-width:240px}.leadform input[name=note]{grid-column:1/-1}
 }
 @media (min-width:901px){.only-m{display:none}}
 `;
 
-// Sets the saved theme before paint, disables buttons while a form submits, keeps chats scrolled to the newest message.
+// Sets the saved theme before paint, asks before a post goes public at once, disables buttons while a form submits
+// (one tick later: a button disabled during the submit event is left out of the form data, and its decision is lost), keeps chats scrolled to the newest message.
 const JS = `
 (function(){var t=localStorage.getItem('theme');if(t)document.documentElement.dataset.theme=t;})();
 document.addEventListener('DOMContentLoaded',function(){
@@ -188,7 +192,9 @@ document.addEventListener('DOMContentLoaded',function(){
  document.querySelectorAll('[data-theme-toggle]').forEach(function(b){b.addEventListener('click',function(){
   var r=document.documentElement,cur=r.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'),n=cur==='dark'?'light':'dark';
   r.dataset.theme=n;localStorage.setItem('theme',n);});});
- document.addEventListener('submit',function(e){if(e.defaultPrevented)return;var b=e.target.querySelector('button:not([type=button])');if(b){b.disabled=true;}});
+ document.addEventListener('submit',function(e){if(e.defaultPrevented)return;var f=e.target,b=e.submitter,at=f.elements&&f.elements.schedule_at;
+  if(b&&b.value==='approve'&&at&&!at.value&&!confirm('Нийтлэх цаг хоосон байна. Постыг яг одоо Facebook-т нийтлэх үү?')){e.preventDefault();return;}
+  setTimeout(function(){f.querySelectorAll('button:not([type=button])').forEach(function(x){x.disabled=true;});},0);});
  var ta=document.querySelector('.composer textarea');if(ta){ta.addEventListener('input',function(){ta.style.height='auto';ta.style.height=Math.min(ta.scrollHeight,160)+'px';});
   ta.addEventListener('keydown',function(e){if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();ta.form.requestSubmit();}});}
  document.querySelectorAll('.att').forEach(attInit);
@@ -229,8 +235,9 @@ function head(title) {
 export function layout(title, body, { active = '', sub = '', actions = '', badges = {}, user = null, menuPage = false } = {}) {
   const items = NAV.filter(([, , , , ownerOnly]) => !ownerOnly || user?.role === 'owner');
   const nav = items.map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span>${badges[k] ? `<span class="count">${esc(badges[k])}</span>` : ''}</a>`).join('');
-  const tabs = items.filter(([k]) => TABS.includes(k)).map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span></a>`).join('')
-    + `<a href="/admin/menu" class="${active === 'menu' || !TABS.includes(active) ? 'on' : ''}">${icon.pages}<span>Цэс</span></a>`;
+  const TABS = tabKeys(user);
+  const tabs = items.filter(([k]) => TABS.includes(k)).map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span>${badges[k] ? `<span class="count">${esc(badges[k])}</span>` : ''}</a>`).join('')
+    + `<a href="/admin/menu" class="${active === 'menu' || !TABS.includes(active) ? 'on' : ''}">${icon.pages}<span>Цэс</span>${items.some(([k]) => !TABS.includes(k) && badges[k]) ? '<span class="count dot" title="Цэсэнд шинэ зүйл бий"></span>' : ''}</a>`;
   if (menuPage) body = `<div class="card nav" style="padding:8px">${nav}</div>`;
   const who = user ? `<div class="me"><b>${esc(user.name)}</b><span>${user.role === 'owner' ? 'Эзэмшигч' : 'Ажилтан'}</span></div>` : '';
   return `${head(title)}<body><div class="app">
