@@ -726,7 +726,7 @@ export function createAdminRouter(deps) {
 
   r.get('/admin/office', wrap(async (req, res) => {
     if (!agency) return page(res, 'Агентлаг', `<div class="card">${empty(icon.office, 'Агентлаг тохируулаагүй байна')}</div>`, { active: 'office' });
-    const [rows, logRows, pending, done] = await Promise.all([agency.office.list(), agency.office.log(30), agency.drafts.countPending(), doneCounts()]);
+    const [rows, logRows, pending, done, proposals] = await Promise.all([agency.office.list(), agency.office.log(30), agency.drafts.countPending(), doneCounts(), agency.ops ? agency.ops.countSuggestions() : 0]);
     const by = new Map(rows.map((x) => [x.agent, x]));
     const count = { working: 0, done: 0, waiting: 0, idle: 0 };
     const desks = AGENTS.map((a) => {
@@ -746,7 +746,7 @@ export function createAdminRouter(deps) {
         <div class="muted">${v ? `${esc(rel(v.updated_at))}${draftLink(v.draft_id)}` : '&nbsp;'}</div>
         <a class="muted" href="/admin/office/${esc(a.key)}">${d?.week ? `7 хоногт ${esc(d.week)} ажил дууссан` : 'Хийсэн ажил'} →</a></article>`;
     }).join('');
-    const kpis = `<div class="kpis k4">${kpi('Ажиллаж байна', count.working)}${kpi('Хүлээгдэж байна', count.waiting)}${kpi('Дууссан', count.done)}${kpi('Таны зөвшөөрөл хүлээж буй пост', pending, { href: '/admin/approvals' })}</div>`;
+    const kpis = `<div class="kpis k4">${kpi('Ажиллаж байна', count.working)}${kpi('Хүлээгдэж байна', count.waiting)}${kpi('Дууссан', count.done)}${kpi('Таны зөвшөөрөл хүлээж буй пост', pending, { href: '/admin/approvals' })}</div>${proposals ? `<div class="flash ok">Агентуудын ${esc(proposals)} санал шийдвэр хүлээж байна: <a href="/admin/office/sales">Борлуулалт</a>, <a href="/admin/office/kb">Мэдлэгийн сан</a></div>` : ''}`;
     const timeline = logRows.length ? `<div class="tbl"><table>${logRows.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td><a href="/admin/office/${esc(x.agent)}"><b>${esc(agentName.get(x.agent) || x.agent)}</b></a></td><td>${esc(AGENT_STATUSES[x.status] || x.status)}${x.task ? `. ${esc(x.task)}` : ''}</td></tr>`).join('')}</table></div>` : empty(icon.check, 'Одоогоор өөрчлөлт алга');
     await page(res, 'Агентлагийн оффис', `<div class="stack">${kpis}<div class="office">${desks}</div>
       <div class="card"><h3 style="margin:0 0 10px">Сүүлийн өөрчлөлтүүд</h3>${timeline}</div>
@@ -776,8 +776,57 @@ export function createAdminRouter(deps) {
     const list = items.length ? `<div class="tbl"><table><tr><th>Хэзээ</th><th>Төлөв</th><th>Ажил</th></tr>${items.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td>${agentPill(x.status)}</td>
       <td>${esc(x.task || '')}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}${x.draft_id ? `<div class="muted">${draftLink(x.draft_id).slice(3)}</div>` : ''}</td></tr>`).join('')}</table></div>`
       : empty(icon.check, all ? 'Одоогоор өөрчлөлт алга' : 'Одоогоор дууссан ажил алга');
-    await page(res, a.name, `<div class="stack"><a class="muted" href="/admin/office">← Агентлаг</a><div class="office">${now}</div>${kpis}${tabs}
+    const ops = await opsSection(req, a.key);
+    await page(res, a.name, `<div class="stack"><a class="muted" href="/admin/office">← Агентлаг</a>${flash(req.query)}<div class="office">${now}</div>${ops}${kpis}${tabs}
       <div class="card">${list}</div><p class="muted">Сүүлийн ${LOG_DAYS} хоногийн түүх.</p></div>`, { active: 'office', sub: 'Одоо юу хийж байна, юу хийсэн' });
+  }));
+
+  // Operations agents (sales, kb, analyst, manager): their proposals waiting for a person, their latest
+  // report, and a button to run them now. Proposals are never acted on by themselves.
+  const OPS_AGENTS = ['sales', 'kb', 'analyst', 'manager'];
+  const SUGGESTION_HINT = {
+    sales: 'Дагах зурвасын ноорог. Харилцагчид илгээхээс өмнө уншиж засаад чатаас өөрөө илгээнэ.',
+    kb: 'Мэдлэгийн санд нэмэх хэсгийн ноорог. Батлагдсаныг мэдлэгийн файлд нэмэх нь хүний ажил.',
+  };
+  async function opsSection(req, key) {
+    if (!agency.ops || !OPS_AGENTS.includes(key)) return '';
+    const [items, reports] = await Promise.all([
+      agency.ops.listSuggestions({ agent: key, status: 'pending', limit: 30 }),
+      agency.ops.latestReports({ agent: key, limit: 1 }),
+    ]);
+    const run = agency.runOps && req.user?.role === 'owner' ? `<form method="post" action="/admin/office/${esc(key)}/run" style="margin:0"><button class="btn">Одоо ажиллуулах</button></form>` : '';
+    const list = items.length ? items.map((x) => `<div class="card" style="margin:8px 0"><b>${esc(x.title)}</b>
+        <div style="white-space:pre-wrap;margin:6px 0">${esc(x.body)}</div>
+        <div class="row">${x.ref?.startsWith('lead:') ? '<a class="btn sec" href="/admin/leads">Лид харах</a>' : ''}
+          <form method="post" action="/admin/office/suggestions/${esc(x.id)}" style="margin:0"><input type="hidden" name="status" value="done"><button class="btn">Болсон</button></form>
+          <form method="post" action="/admin/office/suggestions/${esc(x.id)}" style="margin:0"><input type="hidden" name="status" value="dismissed"><button class="btn sec">Хэрэггүй</button></form>
+          <span class="muted" style="margin-left:auto">${esc(rel(x.created_at))}</span></div></div>`).join('')
+      : empty(icon.check, 'Шийдвэр хүлээж буй санал алга');
+    const rep = reports[0] ? `<div class="card"><h3 style="margin:0 0 6px">Сүүлийн тайлан</h3><div class="muted">${esc(t(reports[0].created_at))}</div><div style="white-space:pre-wrap;margin-top:6px">${esc(reports[0].text)}</div></div>` : '';
+    return `<div class="card"><div class="row"><h3 style="margin:0">Таны шийдвэр хүлээж буй санал</h3><span style="margin-left:auto">${run}</span></div>
+      ${SUGGESTION_HINT[key] ? `<p class="muted">${esc(SUGGESTION_HINT[key])}</p>` : ''}${list}</div>${rep}`;
+  }
+
+  r.post('/admin/office/suggestions/:id', wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const st = String(req.body.status || '');
+    if (!agency?.ops || !Number.isInteger(id) || id <= 0 || !['done', 'dismissed'].includes(st)) return res.status(400).send('Bad request');
+    const ok = await agency.ops.decide(id, { status: st, by: req.user?.name || '?' });
+    await log(req, `suggestion_${st}`, id);
+    back(res, req.get('referer')?.includes('/admin/office/') ? new URL(req.get('referer')).pathname : '/admin/office', ok ? 'ok' : 'err', ok ? 'Тэмдэглэлээ' : 'Аль хэдийн шийдэгдсэн байна');
+  }));
+
+  r.post('/admin/office/:agent/run', wrap(async (req, res) => {
+    const key = req.params.agent;
+    if (!agency?.runOps || !OPS_AGENTS.includes(key)) return res.status(400).send('Bad request');
+    if (req.user?.role !== 'owner') return back(res, `/admin/office/${key}`, 'err', 'Зөвхөн эзэмшигч ажиллуулна');
+    await log(req, 'ops_run', key);
+    try {
+      await agency.runOps[key]();
+      back(res, `/admin/office/${key}`, 'ok', 'Ажиллаж дууслаа');
+    } catch (e) {
+      back(res, `/admin/office/${key}`, 'err', e.message.slice(0, 200));
+    }
   }));
 
   r.get('/admin/approvals', wrap(async (req, res) => {
