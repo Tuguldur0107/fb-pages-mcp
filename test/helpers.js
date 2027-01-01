@@ -22,6 +22,11 @@ export function memoryStore() {
     async hasMessageSince(convId, role, text, since) { return s.msgs.some((m) => m.conversation_id === convId && m.role === role && m.text === text && m.created_at > since); },
     async lastUserMessageAt(convId) { const u = s.msgs.filter((m) => m.conversation_id === convId && m.role === 'user'); return u.length ? u[u.length - 1].created_at : null; },
     async saveLead(l) { s.leads.push(l); },
+    async openLead(pageId, psid) {
+      const i = s.leads.findLastIndex((l) => l.pageId === pageId && l.psid === psid && !['won', 'lost'].includes(l.status));
+      return i < 0 ? null : { id: i, ...s.leads[i] };
+    },
+    async extendLead(id, v) { for (const k of ['name', 'phone', 'company', 'need']) if (v[k]) s.leads[id][k] = v[k]; },
     async usageByModel(since) {
       const by = new Map();
       for (const m of s.msgs.filter((x) => x.model && x.created_at > since)) {
