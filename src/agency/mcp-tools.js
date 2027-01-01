@@ -12,7 +12,7 @@ import { BRAND_KITS, brandKitForPage, PRODUCTS, PRODUCT_DIR } from './brandkit.j
 import { DRAFT_STATUSES } from './drafts.js';
 import { AGENT_KEYS, AGENT_STATUSES } from './office.js';
 import { isImprove } from './ops.js';
-import { approvals, draftStore, officeStore, savePoster, opsStore, opsAgents, talkStore, studyStore } from './index.js';
+import { approvals, draftStore, officeStore, savePoster, opsStore, opsAgents, talkStore, studyStore, taskStore, chatStore } from './index.js';
 import { buildBoard, draftDetail, mediaReader } from './board.js';
 import { videoFrames, previewVideo } from '../media.js';
 import { createAutolog } from './autolog.js';
@@ -76,6 +76,7 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
         brand_ok: z.boolean(),
         facts_checked: z.boolean().describe('Prices, numbers and claims checked against the knowledge base'),
         voice_ok: z.boolean().optional().describe('Reels only: the Mongolian voiceover is clear and correct, subtitles match it, and video_frames showed no distorted people, hands or fake text'),
+        silent: z.boolean().optional().describe('Reels only: there is no voiceover, and the reel is understood from its on-screen text alone'),
         notes: z.string().max(1000).optional(),
       }),
     },
@@ -183,27 +184,45 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
 
   server.registerTool('agency_insights', {
     title: 'What the ops agents found',
-    description: 'Read-only: the analyst\'s latest weekly report (what worked on each page; posts before the Meta app went Live are not counted), open proposals from sales (lead follow-ups) and kb (knowledge additions), the manager\'s last morning report, what agents found while idle, what they told each other in the last 7 days, and working changes the owner accepted (accepted_improvements: follow them). Read it before planning a week. Changes nothing.',
+    description: 'Read-only: the analyst\'s latest weekly report (what worked on each page; posts before the Meta app went Live are not counted), open proposals from sales (lead follow-ups) and kb (knowledge additions), the manager\'s last morning report, what agents found while idle, what they told each other in the last 7 days, working changes the owner accepted (accepted_improvements: follow them), and wishes the owner left in the office chat (owner_tasks: do them in this session where you can, then close each with agency_task_done). Read it before planning a week. Changes nothing.',
     inputSchema: {},
     annotations: { readOnlyHint: true },
   }, wrap(async () => {
-    const [analyst, manager, proposals, accepted, found, talk] = await Promise.all([
+    const [analyst, manager, proposals, accepted, found, talk, wishes] = await Promise.all([
       opsStore.latestReports({ agent: 'analyst', limit: 2 }),
       officeStore.log(5, 'manager'),
       opsStore.listSuggestions({ status: 'pending', limit: 30 }),
       opsStore.listSuggestions({ status: 'done', limit: 100 }),
       studyStore.list({ days: 14 }),
       talkStore.list({ days: 7 }),
+      taskStore.list({ open: true, kind: 'note' }),
     ]);
     return {
       analyst: analyst.map((r) => ({ at: r.created_at, period: [r.period_start, r.period_end], text: r.text, pages: r.data?.pages })),
       proposals: proposals.map((x) => ({ id: x.id, agent: x.agent, kind: x.kind, title: x.title, body: x.body, at: x.created_at })),
       manager: manager.map((m) => ({ at: m.created_at, status: m.status, task: m.task })),
       accepted_improvements: accepted.filter(isImprove).map((x) => ({ agent: x.agent, change: x.title, why: x.body })),
+      owner_tasks: wishes.map((x) => ({ id: x.id, agent: x.agent, brand: x.brand, text: x.text, at: x.created_at })),
       studies: found.filter((x) => x.status === 'done').map((x) => ({ agent: x.agent, for: x.to_agent, topic: x.topic, finding: x.finding, at: x.finished_at })),
       messages: talk.map((m) => ({ from: m.from_agent, to: m.to_agent, text: m.text, draft_id: m.draft_id, at: m.created_at })),
       board: `${config.baseUrl}/admin/office`,
     };
+  }));
+
+  server.registerTool('agency_task_done', {
+    title: 'Close a wish the owner left in the chat',
+    description: 'Closes one of agency_insights\' owner_tasks after it is really done (or cannot be done), and tells the owner the outcome in that agent\'s chat on /admin/office. Publishes nothing.',
+    inputSchema: {
+      id: z.number().int().min(1),
+      note: z.string().min(1).max(300).describe('What came of it, in one Mongolian sentence, e.g. "Постер #41 болгож зөвшөөрөлд илгээсэн"'),
+      draft_id: z.number().int().optional(),
+    },
+    annotations: { destructiveHint: false },
+  }, wrap(async (a) => {
+    const wish = (await taskStore.list({ open: true, kind: 'note' })).find((x) => x.id === a.id);
+    if (!wish || !(await taskStore.finish(a.id, { status: 'done', result: a.note, draftId: a.draft_id ?? null }))) throw new Error(`No open wish #${a.id}`);
+    await chatStore.add({ agent: wish.asked_in || wish.agent, role: 'agent', text: a.note, draftId: a.draft_id ?? null });
+    return { ok: true };
   }));
 
   server.registerTool('run_ops_agent', {

@@ -6,7 +6,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { pool, listPages } from '../db.js';
 import { config } from '../config.js';
 import { publishPost, publishReel, checkScheduleWindow, listPosts, postInsights, listScheduledOnMeta } from '../publish.js';
-import { publicUrl, imageThumb } from '../media.js';
+import { publicUrl, imageThumb, framesFromFile } from '../media.js';
 import { botNotify, botStore } from '../bot/index.js';
 import { createDraftStore, createApprovals } from './drafts.js';
 import { createOfficeStore, settleManager, AGENTS } from './office.js';
@@ -14,6 +14,12 @@ import { createOpsStore, createOpsAgents } from './ops.js';
 import { createTalkStore } from './talk.js';
 import { createStudyStore, createStudies } from './study.js';
 import { createTextLlm } from './llm.js';
+import { createChatStore, createChats } from './chat.js';
+import { createTaskStore, createWorker } from './tasks.js';
+import { createMaker } from './maker.js';
+import { createAutolog } from './autolog.js';
+import { renderReel } from './reel.js';
+import { renderPoster } from './poster.js';
 import { costUsd } from '../bot/pricing.js';
 import { brandForPage, BRANDS } from '../bot/brands.js';
 import { loadKb } from '../bot/prompt.js';
@@ -92,19 +98,25 @@ async function pagePosts(pageId) {
   return posts;
 }
 
+// Insights take one call to Meta per post, and a chat asks for them with every message.
+const recentPosts = remember(pagePosts, { ms: 15 * 60_000 });
+
+const today = () => { const tz = config.bot.tzOffsetMinutes * 60_000; return new Date(Math.floor((Date.now() + tz) / 86_400_000) * 86_400_000 - tz); };
+const sumUsd = (rows) => rows.reduce((s, u) => s + (costUsd(u.model, u.input_tokens, u.output_tokens) || 0), 0);
+// The bot answers customers from the same daily limit, so work nobody asked for stops at half of it.
+const halfLeft = async () => !(config.bot.dailyCostUsd > 0) || sumUsd(await botStore.usageByModel(today())) < config.bot.dailyCostUsd / 2;
+// What the owner's chats, and the reels and posters asked for in them, may cost in a day.
+const chatLeft = async () => {
+  const { rows } = await pool.query(`SELECT model, sum(input_tokens)::bigint AS input_tokens, sum(output_tokens)::bigint AS output_tokens FROM agency_ai_usage WHERE created_at > $1 AND purpose ~ '^(chat|make|review):' GROUP BY model`, [today()]);
+  return sumUsd(rows) < config.agencyOps.chatDailyUsd;
+};
+
 export const studyStore = createStudyStore(pool);
 export const studies = createStudies({
   studies: studyStore, ops: opsStore, office: officeStore, drafts: draftStore, store: botStore,
-  pages: brandPages, posts: pagePosts, kb: brandKb, llm, model: config.agencyOps.studyModel,
+  pages: brandPages, posts: recentPosts, kb: brandKb, llm, model: config.agencyOps.studyModel,
   tzOffsetMinutes: config.bot.tzOffsetMinutes, countFrom: config.agencyOps.countFrom,
-  // The bot answers customers from the same daily limit, so idle work stops at half of it.
-  async canSpend() {
-    if (!(config.bot.dailyCostUsd > 0)) return true;
-    const tz = config.bot.tzOffsetMinutes * 60_000;
-    const day = new Date(Math.floor((Date.now() + tz) / 86_400_000) * 86_400_000 - tz);
-    const spent = (await botStore.usageByModel(day)).reduce((s, u) => s + (costUsd(u.model, u.input_tokens, u.output_tokens) || 0), 0);
-    return spent < config.bot.dailyCostUsd / 2;
-  },
+  canSpend: halfLeft,
 });
 
 export const opsAgents = createOpsAgents({
@@ -123,6 +135,25 @@ export const opsAgents = createOpsAgents({
   kb: brandKb,
 });
 
+// ---------- The owner's chat with the agents, and the work they take from it ----------
+export const chatStore = createChatStore(pool);
+export const taskStore = createTaskStore(pool);
+const maker = createMaker({
+  llm, model: config.agencyOps.studyModel, kb: brandKb, drafts: draftStore, approvals, office: officeStore, talk: talkStore, ops: opsStore, pages: brandPages, scheduled: officeScheduled,
+  autolog: createAutolog(officeStore), tzOffsetMinutes: config.bot.tzOffsetMinutes,
+  async reel(script) {
+    const { file } = await renderReel(script, { dir: config.mediaDir });
+    const dir = await fs.mkdtemp(path.join(config.mediaDir, 'tmp-'));
+    try { return { url: publicUrl(file), frames: (await framesFromFile(file, dir, { count: 8 })).frames.map((f) => f.jpeg) }; } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  },
+  async poster(opts) { const png = await renderPoster(opts); return { png, url: await savePoster(png) }; },
+});
+export const worker = createWorker({ tasks: taskStore, chats: chatStore, drafts: draftStore, make: maker.make, report: opsAgents.run, tzOffsetMinutes: config.bot.tzOffsetMinutes, canSpend: halfLeft });
+export const chats = createChats({
+  llm, model: config.agencyOps.chatModel, chats: chatStore, tasks: taskStore, kick: () => { worker.kick(); }, ops: opsStore, office: officeStore, drafts: draftStore, talk: talkStore,
+  records: studies.records, kb: brandKb, tzOffsetMinutes: config.bot.tzOffsetMinutes, canSpend: chatLeft,
+});
+
 export function startOpsAgents() {
   if (!config.agencyOps.enabled) { console.log('[agency/ops] off (AGENCY_OPS=0)'); return; }
   let busy = false;
@@ -138,7 +169,13 @@ export function startOpsAgents() {
       }
     } catch (e) { console.error('[agency/ops] tick error', e.message); } finally { busy = false; }
   };
+  // Apart from the rest: drawing a reel takes a minute or two and must not hold up the morning report.
+  const work = () => (config.agencyOps.reels && llm ? worker.tick() : worker.kick())
+    .then(() => settleManager({ office: officeStore, drafts: draftStore })).catch((e) => console.error('[agency/tasks] tick error', e.message));
   setTimeout(tick, 30_000);
   setInterval(tick, config.agencyOps.intervalMs);
+  setTimeout(work, 60_000);
+  setInterval(work, config.agencyOps.intervalMs);
   console.log(`[agency/ops] on: manager and sales daily 09:00, analyst and kb Mondays 09:00 (${config.defaultTz})`);
+  if (llm) console.log(`[agency/tasks] on: chats up to $${config.agencyOps.chatDailyUsd} a day, own reels ${config.agencyOps.reels ? 'every 3 days' : 'off (AGENCY_REELS=0)'}`);
 }

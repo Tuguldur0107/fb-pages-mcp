@@ -74,7 +74,7 @@ const HELD = {
 const agentButton = (d, key) => {
   const a = d.agents.find((x) => x.key === key);
   if (!a) return '';
-  return `<button type="button" class="of-p of-${a.pose}" data-a="agent" data-v="${esc(a.key)}" aria-haspopup="dialog" aria-label="${esc(`${a.name}, ${a.role}. ${a.word}. ${a.line}`)}">${a.pose === 'hand' ? `<span class="of-n" aria-hidden="true">${a.needs > 99 ? '99+' : Number(a.needs)}</span>` : ''}${person(LOOK[a.key] || lookOf(1), a.pose, a.pose === 'hand' ? HELD[a.key]?.(d) || '' : '')}<b>${esc(a.name)}</b><small>${esc(a.word)}</small>${a.progress !== null ? `<i class="of-pr"><i style="width:${Number(a.progress)}%"></i></i>` : ''}</button>`;
+  return `<button type="button" class="of-p of-${a.pose}" data-a="agent" data-v="${esc(a.key)}" aria-haspopup="dialog" aria-label="${esc(`${a.name}, ${a.role}. ${a.word}. ${a.line}${a.unread ? ` ${a.unread} шинэ зурвас.` : ''}`)}">${a.unread ? `<span class="of-mail" aria-hidden="true">${a.unread > 9 ? '9+' : Number(a.unread)}</span>` : ''}${a.pose === 'hand' ? `<span class="of-n" aria-hidden="true">${a.needs > 99 ? '99+' : Number(a.needs)}</span>` : ''}${person(LOOK[a.key] || lookOf(1), a.pose, a.pose === 'hand' ? HELD[a.key]?.(d) || '' : '')}<b>${esc(a.name)}</b><small>${esc(a.word)}</small>${a.progress !== null ? `<i class="of-pr"><i style="width:${Number(a.progress)}%"></i></i>` : ''}</button>`;
 };
 
 // Ring over a waiting customer: how much of Messenger's 24 hours is left.
@@ -121,7 +121,7 @@ function shelf(d) {
   return `<button type="button" class="of-shelf" data-a="agent" data-v="kb" aria-haspopup="dialog" aria-label="${gaps ? `Бот хариулж чадаагүй ${d.questions.length} асуулт` : 'Дутуу хариулт алга'}">${row(Math.ceil(gaps / 2), 0)}${row(Math.floor(gaps / 2), 1)}</button>`;
 }
 
-export const handsLine = (d) => (d.hands ? `${Number(d.hands)} ажилтан таныг хүлээж байна` : 'Таныг хүлээж буй ажил алга');
+export const handsLine = (d) => `${d.hands ? `${Number(d.hands)} ажилтан таныг хүлээж байна` : 'Таныг хүлээж буй ажил алга'}${d.chat ? '. Ажилтан дээр дараад чатлаарай' : ''}`;
 
 /** The four rooms. */
 export function scene(d) {
@@ -163,7 +163,7 @@ export function postSheet(d, i, nowLocal) {
   const media = p.video ? `<video src="${esc(p.video)}" controls preload="metadata" playsinline></video>`
     : p.images.map((u, k) => `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Постер ${k + 1}"></a>`).join('') || '<p class="of-mut">Зураггүй пост</p>';
   const nav = d.posts.length > 1 ? `<span class="of-nav"><button type="button" data-a="post" data-v="${i - 1}"${i ? '' : ' disabled'} aria-label="Өмнөх пост">‹</button>${i + 1} / ${d.posts.length}<button type="button" data-a="post" data-v="${i + 1}"${i < d.posts.length - 1 ? '' : ' disabled'} aria-label="Дараагийн пост">›</button></span>` : '';
-  return `<div class="of-body"><h2 id="of-h">${esc(p.page)}${p.video ? ', reel' : ''} <span class="of-mut">#${Number(p.id)}</span></h2>${nav}
+  return `<div class="of-body"><h2 id="of-h">${esc(p.page)}${p.video ? ', reel' : ''} <span class="of-mut">#${Number(p.id)}</span></h2>${nav}${d.chat ? '<p><button type="button" class="of-link" data-a="talk" data-v="manager">Manager-тай чатлах</button></p>' : ''}
 <div class="of-post"><div class="of-media${p.images.length > 1 ? ' of-many' : ''}">${media}</div><div class="of-f">
 ${p.notes ? `<p class="${p.warn ? 'of-warn' : 'of-crit'}"><b>Critic${p.score === null ? '' : ` ${esc(p.score)}/10`}</b> ${esc(p.notes)}</p>` : p.score === null ? '' : `<p class="of-crit"><b>Critic ${esc(p.score)}/10</b></p>`}
 <label>Текст<textarea id="of-cap" maxlength="5000" rows="7">${esc(p.caption)}</textarea></label>
@@ -173,7 +173,35 @@ ${p.notes ? `<p class="${p.warn ? 'of-warn' : 'of-crit'}"><b>Critic${p.score ===
 <div class="of-act of-why" id="of-now" hidden><p>Хуваарьгүй тул Facebook дээр шууд, бүх хүнд харагдана.</p><button type="button" data-a="nono">Буцах</button><button type="button" class="of-go" data-a="now">Тийм, одоо нийтлэх</button></div>`;
 }
 
-export function agentSheet(d, key) {
+// What the owner may want to start with. A tap sends it.
+const OPENERS = {
+  manager: ['Өнөөдөр юу болж байна?', 'Энэ долоо хоногт юу дутуу байна?', 'Өглөөний тайлангаа одоо гарга'],
+  strategist: ['Дараагийн 3 санаагаа хэлээч', 'Ямар сэдэв сайн явж байна?'],
+  copywriter: ['Chipmo-д нэг caption бичээч', 'Ямар уриалга сайн ажиллаж байна?'],
+  designer: ['Ямар загвар хамгийн сайн болсон бэ?', 'Entry-д ямар постер хийвэл гоё вэ?'],
+  composer: ['Chipmo-д C72 уншигчийн постер хий', 'Entry-д үнэгүй туршилтын постер хий'],
+  critic: ['Сүүлд юуг яагаад буцаасан бэ?', 'Давтагдаж байгаа алдаа юу байна?'],
+  video: ['Chipmo-д шинэ reel хий', 'Entry-д шинэ reel хий', 'Сүүлийн reel-үүд ямар байна?'],
+  support: ['Хүмүүс юу их асууж байна?', 'Юунд хариулж чадаагүй вэ?'],
+  sales: ['Аль лидийг түрүүлж дагах вэ?', 'Лидүүдийг одоо дүгнэ'],
+  analyst: ['Аль пост хамгийн сайн явсан бэ?', 'Тайлангаа одоо гарга'],
+  kb: ['Мэдлэгт юу дутуу байна?', 'Хариулаагүй асуултуудыг одоо хяна'],
+};
+const KINDS = { reel: 'Reel', poster: 'Постер', report: 'Тайлан', note: 'Тэмдэглэл' };
+/** The messages of one chat. c: { messages, tasks } from the server; sending: words on their way. */
+export function chatList(d, key, c, sending = '') {
+  const a = d.agents.find((x) => x.key === key); const name = new Map(d.agents.map((x) => [x.key, x.name]));
+  const me = (text) => `<li class="of-mine"><p>${esc(text)}</p></li>`;
+  const face1 = `<span class="of-av" aria-hidden="true">${head(LOOK[key] || lookOf(1))}</span>`;
+  const rows = c.messages.map((m) => (m.role === 'owner' ? me(m.text) : `<li>${face1}<div><p>${esc(m.text)}</p>${m.draft_id ? (d.posts.some((p) => p.id === m.draft_id) ? `<button type="button" class="of-go" data-a="draft" data-v="${Number(m.draft_id)}">Үзээд шийдэх</button>` : `<a href="/admin/approvals?post=${Number(m.draft_id)}">Пост #${Number(m.draft_id)}</a>`) : ''}<time>${esc(m.when)}</time></div></li>`));
+  if (sending) rows.push(me(sending), `<li>${face1}<div><p class="of-dots" role="status" aria-label="${esc(a.name)} бичиж байна"><i></i><i></i><i></i></p></div></li>`);
+  const todo = c.tasks.map((t) => `<li><span><b>${t.agent === key ? '' : `${esc(name.get(t.agent))}: `}${KINDS[t.kind] || ''}</b> ${t.status === 'working' ? 'хийж байна' : t.kind === 'note' ? 'долоо хоногийн төлөвлөгөөнд' : 'дараалалд'}<br><span class="of-mut">${esc(t.text.slice(0, 140) || 'Сэдвээ өөрөө сонгоно')}</span></span>${t.status === 'open' ? `<button type="button" class="of-link" data-a="drop" data-v="${Number(t.id)}">Болих</button>` : ''}</li>`).join('');
+  const open = !rows.length ? `<p class="of-mut">${esc(a.name)}-тай ярьж, ажил өгөөрэй. Бэлэн болсон пост үргэлж таны зөвшөөрлийг хүлээнэ.</p><div class="of-chips">${(OPENERS[key] || []).map((x) => `<button type="button" data-a="ask">${esc(x)}</button>`).join('')}</div>` : '';
+  return `${open}<ul class="of-msgs">${rows.join('')}</ul>${todo ? `<ul class="of-todo" aria-label="Даалгавар">${todo}</ul>` : ''}`;
+}
+
+/** tab: 'chat' (the owner's conversation, filled by chatList) or 'work'. */
+export function agentSheet(d, key, tab = 'work') {
   const a = d.agents.find((x) => x.key === key);
   if (!a) return '';
   const items = d.proposals[key] || [];
@@ -186,8 +214,14 @@ export function agentSheet(d, key) {
   const said = d.talk.filter((x) => x.from === key || x.to === key).slice(-4).reverse();
   const who = (k) => esc(d.agents.find((x) => x.key === k)?.name);
   const talk = said.length ? `<h3>Ярилцсан нь</h3><ul class="of-plain">${said.map((x) => `<li><b>${who(x.from)} → ${who(x.to)}</b> <span class="of-mut">${esc(x.when)}</span><br>${esc(x.text || 'Мэдээлэл дамжуулсан')}${x.reply ? `<br><span class="of-mut">${who(x.to)}: ${esc(x.reply)}</span>` : ''}</li>`).join('')}</ul>` : '';
-  return `<div class="of-body"><div class="of-who"><div class="of-mini">${person(LOOK[a.key], a.pose === 'hand' ? 'rest' : a.pose)}</div><div><h2 id="of-h">${esc(a.name)}</h2><p class="of-mut">${esc(a.role)}</p></div></div>
-<p><b>${esc(a.word)}</b>${a.ago ? `, ${esc(a.ago)} өмнө шинэчилсэн` : ''}</p>${a.line ? `<p>${esc(a.line)}</p>` : ''}${a.note ? `<p class="of-mut">${esc(a.note)}</p>` : ''}
+  const who1 = `<div class="of-who"><div class="of-mini">${person(LOOK[a.key], a.pose === 'hand' ? 'rest' : a.pose)}</div><div><h2 id="of-h">${esc(a.name)}</h2><p class="of-mut">${esc(a.role)}</p>${tab === 'chat' ? `<p><b>${esc(a.word)}</b></p>` : ''}</div></div>`;
+  const tabs = d.chat ? `<div class="of-tabs">${[['chat', 'Чат'], ['work', items.length || a.idea ? `Ажил, ${items.length + (a.idea ? 1 : 0)} санал` : 'Ажил']].map(([k, t]) => `<button type="button" data-a="tab" data-v="${k}" aria-pressed="${k === tab}">${t}</button>`).join('')}</div>` : '';
+  if (d.chat && tab === 'chat') {
+    return `<div class="of-top1">${who1}${tabs}</div><div class="of-body of-chat" id="of-chat" tabindex="-1"><p class="of-mut">Ачаалж байна…</p></div>
+<form class="of-act of-say" id="of-say"><label class="of-sr" for="of-text">${esc(a.name)}-д бичих</label><textarea id="of-text" rows="1" maxlength="2000" placeholder="Бичих…"></textarea><button type="submit" class="of-go">Илгээх</button></form>`;
+  }
+  return `<div class="of-top1">${who1}${tabs}</div><div class="of-body">
+<p><b>${esc(a.word)}</b>${a.ago ? `, ${esc(a.ago)} өмнө шинэчилсэн` : ''}</p>${a.line ? `<p>${esc(a.line)}</p>` : ''}${a.note && !/^https?:/.test(a.note) ? `<p class="of-mut">${esc(a.note)}</p>` : ''}
 ${items.length ? `<p class="of-mut">${HINT[key] || ''}</p><ul class="of-sug" data-agent="${esc(key)}">${list}</ul>` : ''}${asked}${idea}${study}${talk}
 <p>7 хоногт ${Number(a.week)} ажил дууссан. <a href="/admin/office/${esc(a.key)}">Хийсэн ажил, тайлан</a></p>${d.owner && d.study ? `<p><button type="button" class="of-link" data-a="study" data-v="${esc(a.key)}">Одоо судлуулах</button></p>` : ''}</div>`;
 }

@@ -6,7 +6,7 @@ import { createBotActions } from '../../src/bot/actions.js';
 import { createSettings } from '../../src/bot/settings.js';
 import { sampleDeps } from './sample.js';
 
-const { deps, rows } = sampleDeps();
+const { deps, rows } = sampleDeps({ wait: 1500 });
 const app = express();
 // The sample posters are drawings inside the data, so the small pictures come from there too.
 app.get('/admin/office/thumb/:id', (req, res) => { const u = rows.find((d) => d.id === Number(req.params.id))?.image_urls[0]; return u ? res.type('image/svg+xml').send(decodeURIComponent(u.slice(u.indexOf(',') + 1))) : res.status(404).end(); });

@@ -142,6 +142,8 @@ export function createStudies(deps) {
 
   return {
     run,
+    /** The records one agent's work is judged by, as plain lines without names and phone numbers. */
+    records: async (agent) => (SUBJECTS[agent] ? (await SUBJECTS[agent].facts(sources())).filter(Boolean) : []),
     /** One study when somebody is idle and it is their turn. */
     async tick() {
       if (!deps.llm) return null;

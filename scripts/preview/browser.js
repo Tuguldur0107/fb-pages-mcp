@@ -32,7 +32,7 @@ export async function start(base) {
   const { createBotActions } = await mod('src/bot/actions.js');
   const { createSettings } = await mod('src/bot/settings.js');
   const { sampleDeps } = await mod('scripts/preview/sample.js');
-  const s = sampleDeps();
+  const s = sampleDeps({ wait: 1500 });
   globalThis.sampleThumbs = Object.fromEntries(s.rows.map((d) => [d.id, d.image_urls[0]])); // the frame has no server to ask
   const r = createAdminRouter({ ...s.deps, actions: createBotActions({ store: s.deps.store, messenger: s.deps.messenger, pauseHours: 24 }), settings: createSettings({ store: s.deps.store, env: {} }) });
   const match = (layer, method, path) => {

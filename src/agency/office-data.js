@@ -58,7 +58,7 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
   const today = local(now).slice(0, 10);
   const dayStart = Date.parse(`${today}T00:00:00Z`) - tz * MIN;
 
-  const [rows, done, pending, drafts, approved, pages, suggestions, reports, events, asked, leads, recent, yesterday, spent, handed, studies, messages, everyDraft] = await Promise.all([
+  const [rows, done, pending, drafts, approved, pages, suggestions, reports, events, asked, leads, recent, yesterday, spent, handed, studies, messages, everyDraft, unseen, tasks] = await Promise.all([
     get('agents', () => agency.office.list(), []),
     get('done', () => agency.office.doneCounts?.(), {}),
     get('pending', () => agency.drafts.countPending(), 0),
@@ -77,6 +77,8 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
     get('studies', () => agency.studyStore?.list({ days: 30 }), []),
     get('talk', () => agency.talk?.list({ days: 7 }), []),
     get('talk', () => agency.drafts.list({ limit: 100 }), []),
+    owner ? get('chats', () => agency.chatStore?.unseen(), {}) : {},
+    owner ? get('tasks', () => agency.tasks?.list({ open: true }), []) : [],
   ]);
   const pageName = new Map(pages.map((p) => [p.id, p.name]));
   const scheduled = (await Promise.all(pages.map((p) => get('scheduled', async () => (await agency.scheduled?.(p.id) || []).map((s) => ({ ...s, page_id: p.id })), [])))).flat();
@@ -144,6 +146,7 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
       study: study && study.status !== 'failed' ? { ago: span(now - new Date(study.finished_at || study.created_at)), done: study.status === 'done', ...(owner ? { topic: study.topic || '', finding: study.finding || '' } : {}) } : null,
       idea: idea && owner ? { id: idea.id, title: idea.title, body: idea.body } : null,
       ago: row ? span(now - new Date(row.updated_at)) : '', week: done[a.key]?.week || 0,
+      unread: unseen[a.key] || 0, todo: tasks.filter((x) => x.agent === a.key).length,
     };
   });
 
@@ -179,7 +182,7 @@ export async function buildOffice({ store, agency, listPages, tzOffsetMinutes: t
   } : null;
 
   return {
-    owner, study: owner && !!agency.study, clock: now + tz * MIN, hour: Number(local(now).slice(11, 13)), failed: [...new Set(failed)],
+    owner, study: owner && !!agency.study, chat: owner && !!agency.chat, clock: now + tz * MIN, hour: Number(local(now).slice(11, 13)), failed: [...new Set(failed)],
     hands: agents.filter((a) => a.pose === 'hand').length, ideas: agents.filter((a) => a.pose === 'idea').length, agents, talk, pending, posts, wall,
     waiting: waiting.slice(0, 12), talking, proposals, questions: events.slice(0, 20).map((e) => String(e.question || '').slice(0, 200)),
     budget: dailyCostUsd > 0 ? Math.max(0, Math.round(100 - (spent / dailyCostUsd) * 100)) : null,
