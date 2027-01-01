@@ -1,5 +1,6 @@
 // /admin: server-rendered dashboard to watch and steer the Messenger bot.
-// Login with MCP_SECRET; the session is an HMAC-signed, HttpOnly cookie (30 days). Deleting
+// Login with MCP_SECRET; the session is an HMAC-signed, HttpOnly cookie: 30 days,
+// renewed while the device is used, 180 days at most after one login. Deleting
 // customer data and changing accounts also need a login from the last 12 hours.
 // POST forms are protected by SameSite=Strict cookies plus an Origin/Referer check.
 // Look and feel lives in src/admin/ui.js; every value from the database goes through esc().
@@ -14,11 +15,15 @@ import { BIZPRO_ALL, MAX_ATTACHMENTS, MAX_FILE_BYTES, cleanRefs, checkUpload, bi
 import { esc, fmtTime, ago, icon, layout, bare, flash, empty, kpi, avatar, barChart, legend } from './admin/ui.js';
 import { hashPassword, verifyPassword, passwordProblem, createLoginLimiter } from './admin/auth.js';
 import { AGENTS, AGENT_STATUSES, LOG_DAYS, ACTIVE_PHASE } from './agency/office.js';
-import { DRAFT_STATUSES } from './agency/drafts.js';
+import { DRAFT_STATUSES, criticWarns } from './agency/drafts.js';
+import { questionRef } from './agency/ops.js';
 
 export { barChart } from './admin/ui.js';
 
 const SESSION_HOURS = 30 * 24;
+const RENEW_AFTER = 24 * 3600_000; // a device in use gets a new 30 days once a day
+const MAX_LOGIN_AGE = 180 * 24 * 3600_000; // after this long a device logs in again, used or not
+const MAX_BULK = 20; // posts approved with one press
 const FRESH_HOURS = 12; // sensitive changes need a login at most this old
 const COOKIE = 'admin_session';
 const ROLE = { user: 'Харилцагч', assistant: 'Бот', staff: 'Ажилтан', system: 'Систем' };
@@ -80,16 +85,19 @@ export function createAdminRouter(deps) {
   };
   const back = (res, url, kind, msg) => res.redirect(303, `${url}${url.includes('?') ? '&' : '?'}${kind}=${encodeURIComponent(msg)}`);
 
-  // Session cookie: "<expiry>.<user id>.<signature>". User 0 is the owner who logs in with MCP_SECRET;
+  // Session cookie: "<expiry>.<login time>.<user id>.<signature>". Cookies from before the login time was
+  // added ("<expiry>.<user id>.<signature>") stay valid. User 0 is the owner who logs in with MCP_SECRET;
   // that signature also covers the secret, so a new MCP_SECRET ends the owner's old sessions.
   const sign = (payload) => crypto.createHmac('sha256', sessionKey).update(`admin:${payload}${payload.endsWith('.0') ? `:${secret}` : ''}`).digest('base64url');
-  const makeSession = (uid) => { const p = `${Date.now() + SESSION_HOURS * 3600_000}.${uid}`; return `${p}.${sign(p)}`; };
+  const makeSession = (uid, loggedInAt = Date.now()) => { const p = `${Math.min(Date.now() + SESSION_HOURS * 3600_000, loggedInAt + MAX_LOGIN_AGE)}.${loggedInAt}.${uid}`; return `${p}.${sign(p)}`; };
   const readSession = (v) => {
-    const [exp, uid, sig] = String(v || '').split('.');
-    if (!exp || !uid || !sig || !/^\d+$/.test(uid)) return null;
-    const want = Buffer.from(sign(`${exp}.${uid}`)); const got = Buffer.from(sig);
+    const parts = String(v || '').split('.');
+    const sig = parts.pop();
+    if (parts.length < 2 || parts.length > 3 || !parts.every((x) => /^\d+$/.test(x))) return null;
+    const exp = parts[0]; const uid = parts.at(-1);
+    const want = Buffer.from(sign(parts.join('.'))); const got = Buffer.from(sig);
     if (want.length !== got.length || !crypto.timingSafeEqual(want, got) || Number(exp) <= Date.now()) return null;
-    return { uid: Number(uid), loggedInAt: Number(exp) - SESSION_HOURS * 3600_000 };
+    return { uid: Number(uid), exp: Number(exp), loggedInAt: parts.length === 3 ? Number(parts[1]) : Number(exp) - SESSION_HOURS * 3600_000 };
   };
   const cookieOf = (req) => (req.headers.cookie || '').split(';').map((c) => c.trim()).find((c) => c.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
   const setCookie = (res, value, maxAge) => res.setHeader('Set-Cookie',
@@ -239,6 +247,11 @@ export function createAdminRouter(deps) {
       if (!u || !u.active) { setCookie(res, '', 0); return res.redirect(303, '/admin/login'); }
       req.user = u;
     }
+    // Remember a device that is in use: once a day it gets a new 30 days.
+    if (session.exp - Date.now() < SESSION_HOURS * 3600_000 - RENEW_AFTER && session.loggedInAt + MAX_LOGIN_AGE > session.exp) {
+      const v = makeSession(uid, session.loggedInAt);
+      setCookie(res, v, Math.floor((Number(v.split('.')[0]) - Date.now()) / 1000));
+    }
     res.locals.user = req.user;
     res.locals.fresh = Date.now() - session.loggedInAt < FRESH_HOURS * 3600_000;
     return go();
@@ -363,6 +376,10 @@ export function createAdminRouter(deps) {
       const c = await store.getConversation(selId);
       if (!c) return res.status(404).send(layout('Олдсонгүй', empty(icon.chat, 'Чат олдсонгүй'), { active: 'chats' }));
       const [msgs, leads, lastAt] = await Promise.all([store.recentMessages(selId, 200), store.listLeads({ limit: 200 }), store.lastUserMessageAt(selId)]);
+      // Opened from a question: show it on top and mark the message it came from.
+      const asked = /^\d{1,9}$/.test(String(req.query.q || '')) ? await store.getEvent(Number(req.query.q)) : null;
+      const q = asked?.conversation_id === selId ? asked : null;
+      const hit = q ? msgs.findLast((m) => m.role === 'user' && new Date(m.created_at) <= new Date(new Date(q.created_at).getTime() + 5000)) : null;
       const pageName = pages.find((p) => p.id === c.page_id)?.name || c.page_id;
       const myLeads = leads.filter((l) => l.page_id === c.page_id && l.psid === c.psid);
       title = custName(c);
@@ -373,13 +390,14 @@ export function createAdminRouter(deps) {
         <form class="composer" method="post" action="/admin/c/${selId}/reply"><textarea name="text" rows="1" maxlength="2000" required placeholder="Пэйжийн нэрээр хариу бичих…" title="⌘/Ctrl + Enter дарж илгээнэ"></textarea><button aria-label="Илгээх">${icon.send}<span class="hide-m">Илгээх</span></button></form>`
         : `<div class="window closed"><b>Хариулах хугацаа дууссан.</b> Харилцагч сүүлийн 24 цагт бичээгүй тул Messenger хариу илгээхийг зөвшөөрөхгүй. Дахин бичмэгц энд хариулж болно.${phone ? ` Утас: <a href="tel:${esc(String(phone).replace(/[^\d+]/g, ''))}">${esc(phone)}</a>` : ''}</div>`;
       convPane = `<div class="card convpane">
-        <div class="convhead"><a class="iconbtn only-m" href="/admin/conversations${qsOf()}" aria-label="Буцах">${icon.back}</a>${avatar(c.psid || c.id, String(c.id).slice(-2))}
+        <div class="convhead"><a class="iconbtn only-m" href="${q ? `/admin/questions${q.resolved_at ? '?resolved=1' : ''}` : `/admin/conversations${qsOf()}`}" aria-label="Буцах">${icon.back}</a>${avatar(c.psid || c.id, String(c.id).slice(-2))}
           <div class="who"><b>${esc(custName(c))}</b> ${shortPill(c)}<div class="muted">${esc(pageName)}${c.status === 'human' && c.paused_until ? ` · бот ${esc(t(c.paused_until).slice(11))} хүртэл зогссон` : ''}</div></div>
           <div class="act">${c.status === 'human'
     ? `<form class="inline" method="post" action="/admin/c/${selId}/resume"><button><span class="hide-m">Ботыг үргэлжлүүлэх</span><span class="only-m">Бот асаах</span></button></form>`
     : `<form class="inline" method="post" action="/admin/c/${selId}/pause"><button class="sec"><span class="hide-m">Ботыг 24 цаг зогсоох</span><span class="only-m">Бот зогсоох</span></button></form>`}</div></div>
         ${myLeads.length ? `<div class="leadbar"><b>Лид:</b> ${myLeads.map((l) => `${esc(l.name || '-')} · ${esc(l.phone || '-')} · ${esc(l.company || '-')} · ${esc(l.need || '')} <span class="muted">${esc(t(l.created_at))}</span>`).join('<br>')}</div>` : ''}
-        <div class="msgs">${msgs.map((m) => `<div class="msg ${esc(m.role)}"><span class="meta">${esc(ROLE[m.role] || m.role)}${m.author ? ` · ${esc(m.author)}` : ''} · ${esc(t(m.created_at))}</span>${esc(m.text)}</div>`).join('') || empty(icon.chat, 'Мессеж алга')}</div>
+        ${q ? `<div class="qbar"><div><span class="muted">${esc(KIND[q.kind]?.[0] || 'Асуулт')}${q.resolved_at ? ', шийдсэн' : ''}</span><b>${esc((q.question || '').slice(0, 300))}</b></div>${markForm(q)}</div>` : ''}
+        <div class="msgs">${msgs.map((m) => `<div class="msg ${esc(m.role)}${m === hit ? ' hit' : ''}"><span class="meta">${esc(ROLE[m.role] || m.role)}${m.author ? ` · ${esc(m.author)}` : ''} · ${esc(t(m.created_at))}</span>${esc(m.text)}</div>`).join('') || empty(icon.chat, 'Мессеж алга')}</div>
         ${composer}
         <details class="danger"><summary>${left ? 'Илгээсний дараа бот 24 цаг зогсоно. · ' : ''}Бусад үйлдэл</summary>
           ${req.user?.role !== 'owner' ? '<span>Харилцагчийн өгөгдлийг зөвхөн эзэмшигч устгана.</span>' : `<form method="post" action="/admin/c/${selId}/delete" onsubmit="return confirm('Энэ харилцагчийн бүх мессеж, лидийг бүрмөсөн устгах уу? Буцаах боломжгүй.')" class="row" style="margin-top:6px">
@@ -451,7 +469,7 @@ export function createAdminRouter(deps) {
     return page(res, 'Лидүүд', `${flash(req.query)}<div class="stack">${kpis}
       <div class="row"><div class="chips">${chip('Бүх брэнд', 'brand', null)}${chip('Chipmo', 'brand', 'chipmo')}${chip('Entry', 'brand', 'entry')}</div>
         <div class="chips">${chip('Бүх төлөв', 'status', null)}${LEAD_STATUSES.map(([k, label]) => chip(label, 'status', k)).join('')}</div></div>
-      <div class="card">${leads.length ? `<div class="tbl"><table><tr><th>Огноо</th><th>Харилцагч</th><th>Хэрэгцээ</th><th style="min-width:min(560px,60vw)">Төлөв, дүн, тэмдэглэл</th></tr>${leads.map(row).join('')}</table></div>`
+      <div class="card">${leads.length ? `<div class="tbl rows"><table><tr><th>Огноо</th><th>Харилцагч</th><th>Хэрэгцээ</th><th style="min-width:min(560px,60vw)">Төлөв, дүн, тэмдэглэл</th></tr>${leads.map(row).join('')}</table></div>`
     : empty(icon.leads, 'Лид алга', status ? 'Энэ төлөвт лид алга.' : 'Харилцагч утас, нэрээ үлдээхэд бот энд нэмнэ.')}</div></div>`,
     { active: 'leads', sub: `Нийт ${total} лид · бот авчирсан борлуулалт ${esc(mnt(f.won?.value || 0))}`, actions: `<a class="btn sec" href="/admin/leads?format=csv${brand ? `&brand=${brand}` : ''}">${icon.csv}<span>CSV татах</span></a>` });
   }));
@@ -469,30 +487,54 @@ export function createAdminRouter(deps) {
   }));
 
   // ---------- Questions the bot could not answer ----------
-  const questionsTable = (rows, withResolve) => `<div class="tbl"><table><tr><th>Хэзээ</th><th>Асуулт</th><th class="hide-m">Тайлбар</th><th></th></tr>
-    ${rows.map((e) => `<tr><td class="muted" style="white-space:nowrap">${esc(rel(e.created_at))}</td>
-      <td><span class="pill ${KIND[e.kind]?.[1] || 'plain'}">${esc(KIND[e.kind]?.[0] || e.kind)}</span><div>${esc((e.question || '').slice(0, 300))}</div></td>
-      <td class="muted hide-m">${esc(e.detail || '')}</td>
-      <td style="white-space:nowrap">${e.conversation_id ? `<a href="/admin/c/${e.conversation_id}">Чат</a>` : ''}
-      ${withResolve ? ` <form class="inline" method="post" action="/admin/questions/${e.id}/resolve"><button class="sec">${icon.check}<span class="hide-m">Шийдсэн</span></button></form>` : ''}</td></tr>`).join('')}</table></div>`;
+  // A question opens its chat at the moment it was asked. Marking it resolved can be undone.
+  const markForm = (e, label = true) => `<form class="inline" method="post" action="/admin/questions/${e.id}/${e.resolved_at ? 'reopen' : 'resolve'}"><button class="sec">${e.resolved_at ? '' : icon.check}<span${label ? '' : ' class="hide-m"'}>${e.resolved_at ? 'Шийдээгүй болгох' : 'Шийдсэн'}</span></button></form>`;
+  const questionsTable = (rows, withMark) => `<div class="qs">${rows.map((e) => {
+    const inner = `<span class="row"><span class="pill ${KIND[e.kind]?.[1] || 'plain'}">${esc(KIND[e.kind]?.[0] || e.kind)}</span><span class="muted">${esc(rel(e.created_at))}${e.page_name ? ` · ${esc(e.page_name)}` : ''}</span></span>
+      <b>${esc((e.question || 'Асуулт бичигдээгүй').slice(0, 300))}</b>${e.detail ? `<span class="muted">${esc(e.detail.slice(0, 300))}</span>` : ''}`;
+    return `<div class="q">${e.conversation_id ? `<a href="/admin/c/${e.conversation_id}?q=${e.id}">${inner}<span class="go">Чатыг унших ›</span></a>` : `<div>${inner}<span class="muted">Чат нь устсан</span></div>`}${withMark ? markForm(e) : ''}</div>`;
+  }).join('')}</div>`;
 
   r.get('/admin/questions', wrap(async (req, res) => {
     const resolved = req.query.resolved === '1';
     const rows = await store.listEvents({ kinds: ['unknown', 'handoff', 'cap'], resolved, limit: 200 });
-    await page(res, 'Асуултууд', `${flash(req.query)}<div class="stack">
+    const undo = /^\d{1,9}$/.test(String(req.query.undo || '')) ? `<form class="undo" method="post" action="/admin/questions/${Number(req.query.undo)}/reopen"><button class="sec">Буцаах</button></form>` : '';
+    await page(res, 'Асуултууд', `${undo ? `<div class="flashrow">${flash(req.query)}${undo}</div>` : flash(req.query)}<div class="stack">
       <div class="chips"><a class="chip${resolved ? '' : ' on'}" href="/admin/questions">Шийдээгүй</a><a class="chip${resolved ? ' on' : ''}" href="/admin/questions?resolved=1">Шийдсэн</a></div>
-      <div class="card">${rows.length ? questionsTable(rows, !resolved) : empty(icon.check, resolved ? 'Шийдсэн асуулт алга' : 'Шийдэгдээгүй асуулт алга')}</div>
-      <p class="muted">Бот зөвхөн мэдлэгийн сангаас (kb/) хариулдаг. Хариултыг тэнд нэмээд "Шийдсэн" дарна.</p></div>`,
+      <div class="card">${rows.length ? questionsTable(rows, true) : empty(icon.check, resolved ? 'Шийдсэн асуулт алга' : 'Шийдэгдээгүй асуулт алга')}</div>
+      <p class="muted">Асуулт дээр дарж чатыг нь уншина. Шийдсэн асуултыг Мэдлэгийн сангийн агент дахин авч үзэхгүй, түүний ноорог санал нь ч хаагдана.</p></div>`,
     { active: 'questions', sub: 'Бот мэдээгүй, ажилтанд шилжүүлсэн асуултууд' });
   }));
 
   r.post('/admin/questions/:id/resolve', wrap(async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) return res.status(400).send('Bad id');
-    await store.resolveEvent(id);
-    await log(req, 'resolve_question', `question ${id}`);
-    return back(res, '/admin/questions', 'ok', 'Шийдсэн гэж тэмдэглэлээ.');
+    const ok = await store.resolveEvent(id);
+    if (ok) {
+      await log(req, 'resolve_question', `question ${id}`);
+      await closeProposal(req, id).catch((e) => console.error('[admin] proposal not closed:', e.message));
+    }
+    return back(res, `/admin/questions${ok ? `?undo=${id}` : ''}`, ok ? 'ok' : 'err', ok ? 'Шийдсэн гэж тэмдэглэлээ.' : 'Энэ асуулт аль хэдийн шийдэгдсэн байна.');
   }));
+  r.post('/admin/questions/:id/reopen', wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).send('Bad id');
+    const ok = await store.reopenEvent(id);
+    if (ok) await log(req, 'reopen_question', `question ${id}`);
+    return back(res, '/admin/questions', ok ? 'ok' : 'err', ok ? 'Шийдээгүй болголоо.' : 'Энэ асуулт шийдээгүй хэвээр байна.');
+  }));
+  // The knowledge agent drafts one proposal per question wording. When nobody waits on that wording any more,
+  // its open draft is closed too; a reopened question gets a new draft on the agent's next run.
+  async function closeProposal(req, id) {
+    if (!agency?.ops) return;
+    const e = await store.getEvent(id);
+    const ref = questionRef(e?.brand, e?.question || e?.detail);
+    const open = await store.listEvents({ kinds: ['unknown', 'handoff'], resolved: false, limit: 500 });
+    if (open.some((x) => questionRef(x.brand, x.question || x.detail) === ref)) return;
+    for (const p of await agency.ops.listSuggestions({ agent: 'kb', status: 'pending', limit: 100 })) {
+      if (p.ref === ref) await agency.ops.decide(p.id, { status: 'dismissed', by: req.user?.name || '?' });
+    }
+  }
 
 
   // ---------- Attachments: the 11 built-in price images plus files uploaded here (kept in Postgres) ----------
@@ -557,7 +599,7 @@ export function createAdminRouter(deps) {
   const kb = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
   const libraryCard = (lib) => `<div class="card stack" style="margin-top:16px"><h3>Файлын сан <span class="muted">${lib.length}</span></h3>
     <p class="muted" style="margin:0">Оруулсан зураг, PDF. PNG, JPG, GIF эсвэл PDF, ${Math.round(MAX_FILE_BYTES / 1024 / 1024)} MB хүртэл. Хариулт бүрт "Файл оруулах"-аар нэмнэ.</p>
-    ${lib.length ? `<div class="tbl"><table><tr><th>Файл</th><th>Хэмжээ</th><th>Оруулсан</th><th></th></tr>${lib.map((f) => `<tr>
+    ${lib.length ? `<div class="tbl rows"><table><tr><th>Файл</th><th>Хэмжээ</th><th>Оруулсан</th><th></th></tr>${lib.map((f) => `<tr>
       <td><a href="/admin/files/${f.id}" target="_blank" rel="noopener">${esc(f.name)}</a></td><td class="muted">${esc(kb(f.size))}</td>
       <td class="muted">${esc(f.created_by || '')} · ${esc(rel(f.created_at))}</td>
       <td><form class="inline" method="post" action="/admin/files/${f.id}/delete"><button class="sec">Устгах</button></form></td></tr>`).join('')}</table></div>` : ''}</div>`;
@@ -677,7 +719,7 @@ export function createAdminRouter(deps) {
         <button name="decision" value="reject" class="sec">Татгалзах</button></form></td></tr>`;
     const askCard = waiting.length ? `<div class="card"><h3>Нэвтрэх хүсэлт <span class="pill human">${waiting.length}</span></h3>
       <p class="muted">Facebook-ээр нэвтэрч хүсэлт илгээсэн хүмүүс. Таньдаг хүн бол эрхийг нь сонгоод батална.</p>
-      <div class="tbl"><table><tr><th>Нэр</th><th>Шийдвэр</th></tr>${waiting.map(ask).join('')}</table></div></div>` : '';
+      <div class="tbl rows"><table><tr><th>Нэр</th><th>Шийдвэр</th></tr>${waiting.map(ask).join('')}</table></div></div>` : '';
     const row = (u) => `<tr><td><b>${esc(u.name)}</b><div class="muted">${ident(u)}</div></td>
       <td><span class="pill ${u.role === 'owner' ? 'human' : 'plain'}">${esc(ROLE_LABEL[u.role] || u.role)}</span> ${u.active ? '' : '<span class="pill bad">Идэвхгүй</span>'}</td>
       <td class="muted">${u.last_login_at ? esc(rel(u.last_login_at)) : 'нэвтрээгүй'}</td>
@@ -695,7 +737,7 @@ export function createAdminRouter(deps) {
         <select name="role" aria-label="Эрх"><option value="staff">Ажилтан</option><option value="owner">Эзэмшигч</option></select>
         <button>Нэмэх</button></form>
         <p class="muted" style="margin-bottom:0">Ажилтан: чат харах, хариулах, ботыг зогсоох, лид, асуулт. Эзэмшигч: дээр нь тохиргоо, пэйж, ажилтан, үйлдлийн бүртгэл, өгөгдөл устгах. Нууц үгийг ажилтанд өөрөө дамжуулна.${fbLogin?.appId ? ' Эсвэл ажилтан нэвтрэх хуудсанд "Facebook-ээр нэвтрэх" дарж хүсэлт илгээхэд энд гарч ирнэ.' : ''}</p></div>
-      <div class="card">${users.length ? `<div class="tbl"><table><tr><th>Нэр</th><th>Эрх</th><th>Сүүлд нэвтэрсэн</th><th>Өөрчлөх</th></tr>${users.map(row).join('')}</table></div>` : empty(icon.leads, 'Ажилтан алга', 'Дээрээс нэмнэ үү. Одоо зөвхөн MCP_SECRET-ээр нэвтэрч байна.')}</div></div>`,
+      <div class="card">${users.length ? `<div class="tbl rows"><table><tr><th>Нэр</th><th>Эрх</th><th>Сүүлд нэвтэрсэн</th><th>Өөрчлөх</th></tr>${users.map(row).join('')}</table></div>` : empty(icon.leads, 'Ажилтан алга', 'Дээрээс нэмнэ үү. Одоо зөвхөн MCP_SECRET-ээр нэвтэрч байна.')}</div></div>`,
     { active: 'users', sub: 'Хүн бүр өөрийн нэр, нууц үгээр нэвтэрч, хийсэн үйлдэл нь бүртгэгдэнэ' });
   }));
 
@@ -739,7 +781,7 @@ export function createAdminRouter(deps) {
   // ---------- Audit log (owner only) ----------
   const ACTION_LABEL = {
     login: 'Нэвтэрсэн', logout: 'Гарсан', reply: 'Хариу бичсэн', pause: 'Ботыг зогсоосон', resume: 'Ботыг үргэлжлүүлсэн', delete_customer_data: 'Харилцагчийн өгөгдөл устгасан',
-    lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
+    lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', reopen_question: 'Асуултыг шийдээгүй болгосон', suggestion_done: 'Агентын санал хийсэн', suggestion_dismissed: 'Агентын санал хэрэггүй гэсэн', ops_run: 'Агент ажиллуулсан', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
     take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', app_feed_subscribe: 'Meta аппад коммент холбосон', file_upload: 'Файл оруулсан', draft_approve: 'Пост баталсан', draft_reject: 'Пост татгалзсан', file_delete: 'Файл устгасан', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
     fb_request: 'Facebook-ээр нэвтрэх хүсэлт илгээсэн', user_approve: 'Нэвтрэх хүсэлт баталсан', user_reject: 'Нэвтрэх хүсэлт татгалзсан',
   };
@@ -749,7 +791,7 @@ export function createAdminRouter(deps) {
     const names = [...new Set(rows.map((x) => x.user_name))];
     await page(res, 'Үйлдлийн бүртгэл', `<div class="stack">
       <div class="chips"><a class="chip${who ? '' : ' on'}" href="/admin/audit">Бүгд</a>${names.map((n) => `<a class="chip${n === who ? ' on' : ''}" href="/admin/audit?user=${encodeURIComponent(n)}">${esc(n)}</a>`).join('')}</div>
-      <div class="card">${rows.length ? `<div class="tbl"><table><tr><th>Хэзээ</th><th>Хэн</th><th>Үйлдэл</th><th>Юун дээр</th><th class="hide-m">Дэлгэрэнгүй</th></tr>
+      <div class="card">${rows.length ? `<div class="tbl rows"><table><tr><th>Хэзээ</th><th>Хэн</th><th>Үйлдэл</th><th>Юун дээр</th><th class="hide-m">Дэлгэрэнгүй</th></tr>
       ${rows.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td>${esc(x.user_name)}</td><td>${esc(ACTION_LABEL[x.action] || x.action)}</td>
         <td>${/^chat \d+$/.test(x.target || '') ? `<a href="/admin/c/${esc(x.target.slice(5))}">${esc(x.target)}</a>` : esc(x.target || '')}</td><td class="muted hide-m">${esc((x.detail || '').slice(0, 160))}</td></tr>`).join('')}</table></div>`
     : empty(icon.check, 'Бүртгэл алга')}</div></div>`, { active: 'audit', sub: 'Сүүлийн 300 үйлдэл' });
@@ -798,7 +840,7 @@ export function createAdminRouter(deps) {
         <a class="muted" href="/admin/office/${esc(a.key)}">${d?.week ? `7 хоногт ${esc(d.week)} ажил дууссан` : 'Хийсэн ажил'} →</a></article>`;
     }).join('');
     const kpis = `<div class="kpis k4">${kpi('Ажиллаж байна', count.working)}${kpi('Хүлээгдэж байна', count.waiting)}${kpi('Дууссан', count.done)}${kpi('Таны зөвшөөрөл хүлээж буй пост', pending, { href: '/admin/approvals' })}</div>${proposals ? `<div class="flash ok">Агентуудын ${esc(proposals)} санал шийдвэр хүлээж байна: <a href="/admin/office/sales">Борлуулалт</a>, <a href="/admin/office/kb">Мэдлэгийн сан</a></div>` : ''}`;
-    const timeline = logRows.length ? `<div class="tbl"><table>${logRows.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td><a href="/admin/office/${esc(x.agent)}"><b>${esc(agentName.get(x.agent) || x.agent)}</b></a></td><td>${esc(AGENT_STATUSES[x.status] || x.status)}${x.task ? `. ${esc(x.task)}` : ''}</td></tr>`).join('')}</table></div>` : empty(icon.check, 'Одоогоор өөрчлөлт алга');
+    const timeline = logRows.length ? `<div class="tbl rows"><table>${logRows.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td><a href="/admin/office/${esc(x.agent)}"><b>${esc(agentName.get(x.agent) || x.agent)}</b></a></td><td>${esc(AGENT_STATUSES[x.status] || x.status)}${x.task ? `. ${esc(x.task)}` : ''}</td></tr>`).join('')}</table></div>` : empty(icon.check, 'Одоогоор өөрчлөлт алга');
     await page(res, 'Агентлагийн оффис', `<div class="stack">${kpis}<div class="office">${desks}</div>
       <div class="card"><h3 style="margin:0 0 10px">Сүүлийн өөрчлөлтүүд</h3>${timeline}</div>
       <p class="muted">Агент дээр дарж түүний хийсэн ажлын түүхийг харна. Хуудас 30 секунд тутам шинэчлэгдэнэ.</p></div>
@@ -824,7 +866,7 @@ export function createAdminRouter(deps) {
       <div class="muted">${v ? `${esc(rel(v.updated_at))}${draftLink(v.draft_id)}` : '&nbsp;'}</div></article>`;
     const kpis = `<div class="kpis">${kpi('7 хоногт дууссан', d.week || 0)}${kpi('30 хоногт дууссан', d.month || 0)}${kpi('Сүүлд дууссан', d.last_done_at ? rel(d.last_done_at) : '—')}</div>`;
     const tabs = `<div class="chips"><a class="chip${all ? '' : ' on'}" href="/admin/office/${esc(a.key)}">Хийсэн ажил</a><a class="chip${all ? ' on' : ''}" href="/admin/office/${esc(a.key)}?show=all">Бүх өөрчлөлт</a></div>`;
-    const list = items.length ? `<div class="tbl"><table><tr><th>Хэзээ</th><th>Төлөв</th><th>Ажил</th></tr>${items.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td>${agentPill(x.status)}</td>
+    const list = items.length ? `<div class="tbl rows"><table><tr><th>Хэзээ</th><th>Төлөв</th><th>Ажил</th></tr>${items.map((x) => `<tr><td class="muted" style="white-space:nowrap">${esc(t(x.created_at))}</td><td>${agentPill(x.status)}</td>
       <td>${esc(x.task || '')}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}${x.draft_id ? `<div class="muted">${draftLink(x.draft_id).slice(3)}</div>` : ''}</td></tr>`).join('')}</table></div>`
       : empty(icon.check, all ? 'Одоогоор өөрчлөлт алга' : 'Одоогоор дууссан ажил алга');
     const ops = await opsSection(req, a.key);
@@ -862,7 +904,10 @@ export function createAdminRouter(deps) {
     const id = Number(req.params.id);
     const st = String(req.body.status || '');
     if (!agency?.ops || !Number.isInteger(id) || id <= 0 || !['done', 'dismissed'].includes(st)) return res.status(400).send('Bad request');
+    const p = st === 'done' ? (await agency.ops.listSuggestions({ agent: 'kb', status: 'pending', limit: 100 })).find((x) => x.id === id) : null;
     const ok = await agency.ops.decide(id, { status: st, by: req.user?.name || '?' });
+    // Knowledge added: the questions that asked for it are resolved with it.
+    if (ok && p?.ref) for (const e of await store.listEvents({ kinds: ['unknown', 'handoff'], resolved: false, limit: 500 })) if (questionRef(e.brand, e.question || e.detail) === p.ref) await store.resolveEvent(e.id);
     await log(req, `suggestion_${st}`, id);
     back(res, req.get('referer')?.includes('/admin/office/') ? new URL(req.get('referer')).pathname : '/admin/office', ok ? 'ok' : 'err', ok ? 'Тэмдэглэлээ' : 'Аль хэдийн шийдэгдсэн байна');
   }));
@@ -895,11 +940,16 @@ export function createAdminRouter(deps) {
     const draftLabel = (d) => (d.status === 'published' && d.result?.scheduled && d.schedule_at && new Date(d.schedule_at) > new Date()
       ? `Товлогдсон · ${t(d.schedule_at)}` : d.status === 'published' ? 'Нийтэлсэн' : DRAFT_STATUSES[d.status] || d.status);
     const criticLine = (c) => (c ? `Шүүмжлэгч: ${esc(c.score)}/10${c.notes ? ` · ${esc(c.notes)}` : ''}` : '');
+    // A post can join a bulk approval only with a time far enough ahead: a bulk press never publishes at once.
+    const canPick = (d) => d.status === 'pending' && d.schedule_at && new Date(d.schedule_at) - Date.now() > 11 * 60_000;
+    const pickLine = (d) => (d.status !== 'pending' ? '' : canPick(d)
+      ? `<label class="pick"><input type="checkbox" form="bulk" name="ids" value="${esc(d.id)}"${criticWarns(d.critic) ? ' data-warn' : ''} data-pick><span>Бөөнөөр батлахад сонгох</span><b>${esc(t(d.schedule_at).slice(5))}</b></label>`
+      : `<div class="pick off"><span>${d.schedule_at ? 'Цаг нь өнгөрсөн' : 'Цаггүй'} тул тусад нь батална</span></div>`);
     // The form's first submit button is a disabled one: browsers press the first one when Enter is hit in a
     // field, so Enter does nothing here and only a real press of Батлах or Татгалзах decides.
-    const card = (d) => `<div class="card" id="draft-${esc(d.id)}"><div class="draft"><div class="thumbs">${imgs(d)}</div><div class="stack">
+    const card = (d) => `<div class="card" id="draft-${esc(d.id)}">${pickLine(d)}<div class="draft"><div class="thumbs">${imgs(d)}</div><div class="stack">
       <div class="row"><b>#${esc(d.id)} · ${esc(pageName.get(d.page_id) || d.brand || d.page_id)}${d.video_url ? ' · Reel' : ''}</b><span class="pill">${esc(draftLabel(d))}</span><span class="muted" style="margin-left:auto">${esc(rel(d.created_at))}</span></div>
-      ${d.idea ? `<div class="muted">Санаа: ${esc(d.idea)}</div>` : ''}${d.critic ? `<div class="muted">${criticLine(d.critic)}</div>` : ''}
+      ${d.idea ? `<div class="muted">Санаа: ${esc(d.idea)}</div>` : ''}${d.critic ? `<div class="${criticWarns(d.critic) ? 'note warn' : 'muted'}">${criticLine(d.critic)}</div>` : ''}
       ${d.status === 'pending' ? `<form method="post" action="/admin/approvals/${esc(d.id)}" class="stack">
         <button type="submit" disabled aria-hidden="true" style="display:none"></button>
         <label class="field"><span>Caption</span><textarea name="caption" maxlength="5000">${esc(d.caption)}</textarea></label>
@@ -912,7 +962,39 @@ export function createAdminRouter(deps) {
     </div></div></div>`;
     await page(res, 'Зөвшөөрөл', `${flash(req.query)}<div class="stack">${tabs}
       ${rows.length ? rows.map(card).join('') : `<div class="card">${empty(icon.approve, tab === 'pending' ? 'Зөвшөөрөл хүлээж буй пост алга' : 'Пост алга')}</div>`}
-      <p class="muted">Агентууд пост бэлдэж энд оруулна. Таны батласан пост л Facebook-т нийтлэгдэнэ.</p></div>`, { active: 'approvals', sub: 'Контент студийн бэлдсэн постууд' });
+      <p class="muted">Агентууд пост бэлдэж энд оруулна. Таны батласан пост л Facebook-т нийтлэгдэнэ.</p>
+      ${rows.filter(canPick).length > 1 ? `<form id="bulk" method="post" action="/admin/approvals/bulk" class="bulkbar"><button type="submit" disabled aria-hidden="true" style="display:none"></button>
+        <label class="row"><input type="checkbox" data-pick-all><span>Бүгд<small>анхааруулгатайгаас бусад</small></span></label><button name="decision" value="approve-many" data-bulk>${icon.check}<span>Сонгосныг товлох</span></button></form>` : ''}</div>`, { active: 'approvals', sub: 'Контент студийн бэлдсэн постууд' });
+  }));
+
+  // Several posts with one press. Each goes through the same checks as a single approval, one after another;
+  // a post without a time stays in the queue. caption_<id> and at_<id> carry edits made on the page.
+  r.post('/admin/approvals/bulk', wrap(async (req, res) => {
+    if (!agency) return res.status(400).send('Bad request');
+    if (req.body.decision !== 'approve-many') return back(res, '/admin/approvals', 'err', NO_DECISION);
+    const ids = [...new Set([].concat(req.body.ids || []).map(Number))].filter((n) => Number.isInteger(n) && n > 0);
+    if (!ids.length) return back(res, '/admin/approvals', 'err', 'Пост сонгоогүй байна.');
+    if (ids.length > MAX_BULK) return back(res, '/admin/approvals', 'err', `Нэг удаад ${MAX_BULK} хүртэл пост батална.`);
+    const by = req.user?.name || 'Эзэмшигч';
+    const ok = []; const bad = [];
+    for (const id of ids) {
+      try {
+        const d = await agency.drafts.get(id);
+        if (!d || d.status !== 'pending') throw new Error('аль хэдийн шийдэгдсэн');
+        const caption = String(req.body[`caption_${id}`] ?? d.caption ?? '').trim();
+        if (!caption) throw new Error('текст хоосон');
+        const at = req.body[`at_${id}`];
+        const scheduleAt = at === undefined ? (d.schedule_at ? new Date(d.schedule_at) : null) : fromLocal(at);
+        if (!scheduleAt) throw new Error('цаггүй тул тусад нь батална уу');
+        await agency.approvals.approve(id, { caption: caption.slice(0, 5000), scheduleAt, by });
+        await log(req, 'draft_approve', `post ${id}`, `scheduled ${t(scheduleAt)}, bulk`);
+        ok.push(`#${id} ${t(scheduleAt).slice(5)}`);
+      } catch (e) { bad.push(`#${id}: ${e.message}`); }
+    }
+    const q = new URLSearchParams();
+    if (ok.length) q.set('ok', `${ok.length} пост товлогдлоо: ${ok.join(', ')}.`);
+    if (bad.length) q.set('err', `${bad.length} пост үлдлээ. ${bad.join('; ').slice(0, 600)}`);
+    return res.redirect(303, `/admin/approvals?${q}`);
   }));
 
   r.post('/admin/approvals/:id', wrap(async (req, res) => {
@@ -964,7 +1046,7 @@ export function createAdminRouter(deps) {
         <p style="margin-top:0"><span class="muted">Webhook-д холбогдсон апп:</span> ${d.error ? esc(d.error) : (d.subscribed_apps || []).map((a) => `${esc(a.name)} <span class="muted">[${esc((a.fields || []).join(', '))}]</span>`).join('; ') || 'алга'}</p>
         <form method="post" action="/admin/pages/${esc(cur.id)}/subscribe"><button class="sec">Ботыг энэ пэйжид холбох</button></form></div>
       <div class="cols">
-        <div class="card"><h3>Сүүлийн чатыг хэн барьж байна</h3>${threads.error ? `<p class="muted">${esc(threads.error)}</p>` : threads.length ? `<div class="tbl"><table><tr><th>Харилцагч</th><th>Шинэчлэгдсэн</th><th>Удирдаж буй</th><th></th></tr>
+        <div class="card"><h3>Сүүлийн чатыг хэн барьж байна</h3>${threads.error ? `<p class="muted">${esc(threads.error)}</p>` : threads.length ? `<div class="tbl rows"><table><tr><th>Харилцагч</th><th>Шинэчлэгдсэн</th><th>Удирдаж буй</th><th></th></tr>
         ${threads.map((th) => `<tr><td>${esc(th.name || '')}</td><td class="muted">${esc(rel(th.updated_time))}</td><td>${owner(th)}</td>
           <td>${th.psid && th.owner_app_id && th.owner_app_id !== String(appId) ? `<form class="inline" method="post" action="/admin/pages/${esc(cur.id)}/take"><input type="hidden" name="psid" value="${esc(th.psid)}"><button class="sec">Бот руу</button></form>` : ''}</td></tr>`).join('')}</table></div>` : empty(icon.chat, 'Чат алга')}</div>
         <div class="card"><h3>Санал болгох асуултууд</h3><p class="muted" style="margin-top:-6px">Шинэ чат нээсэн хүнд харагдана. 4 хүртэл, тус бүр 80 тэмдэгт. Асуултыг хоосон орхивол устна.

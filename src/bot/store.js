@@ -169,6 +169,16 @@ export function createPgStore(pool) {
     async resolveEvent(id) {
       return (await pool.query(`UPDATE bot_events SET resolved_at=now() WHERE id=$1 AND resolved_at IS NULL`, [id])).rowCount === 1;
     },
+    async reopenEvent(id) {
+      return (await pool.query(`UPDATE bot_events SET resolved_at=NULL WHERE id=$1 AND resolved_at IS NOT NULL`, [id])).rowCount === 1;
+    },
+    async getEvent(id) {
+      return one(
+        `SELECT e.id::int AS id, e.conversation_id::int AS conversation_id, e.kind, e.question, e.detail, e.resolved_at, e.created_at, c.brand
+         FROM bot_events e LEFT JOIN bot_conversations c ON c.id=e.conversation_id WHERE e.id=$1`,
+        [id],
+      );
+    },
     async getSetting(key) {
       return (await one(`SELECT value FROM bot_settings WHERE key=$1`, [key]))?.value ?? null;
     },

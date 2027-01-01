@@ -84,6 +84,9 @@ export function analyzePosts(posts, { countFrom = null } = {}) {
 
 const norm = (q) => String(q || '').toLowerCase().replace(/[?!.,"«»]/g, ' ').replace(/\s+/g, ' ').trim();
 
+/** The name a knowledge proposal is filed under: one per brand and wording of the question. */
+export const questionRef = (brand, question) => `q:${brand || ''}:${norm(question).slice(0, 60)}`;
+
 /** Unanswered questions grouped by their wording, most asked first. */
 export function groupQuestions(events) {
   const groups = new Map();
@@ -248,7 +251,7 @@ export function createOpsAgents(deps) {
         500,
       );
       const body = proposal ? proposal.trim() : 'AI холбогдоогүй тул ноорог гараагүй. Хариултыг мэдлэгийн санд нэмэх эсэхээ шийднэ үү.';
-      await deps.ops.addSuggestion({ agent: 'kb', kind: 'kb_edit', ref: `q:${g.brand || ''}:${norm(g.question).slice(0, 60)}`, title: `${g.brand ? `${g.brand}: ` : ''}${g.question.slice(0, 120)} (${g.count} удаа)`, body });
+      await deps.ops.addSuggestion({ agent: 'kb', kind: 'kb_edit', ref: questionRef(g.brand, g.question), title: `${g.brand ? `${g.brand}: ` : ''}${g.question.slice(0, 120)} (${g.count} удаа)`, body });
       made++;
     }
     if (made) await deps.notify.send(`📚 Мэдлэгийн сан: ботын хариулж чадаагүй ${events.length} асуултаас ${made} нэмэлтийн санал гаргасан. /admin/office/kb дээр шалгана уу. Мэдлэгийг хүн батлахаас өмнө өөрчлөхгүй.`);

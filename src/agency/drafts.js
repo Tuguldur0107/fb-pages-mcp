@@ -10,6 +10,9 @@ export const DRAFT_STATUSES = {
   failed: 'Алдаа гарсан',
 };
 export const MIN_CRITIC_SCORE = 7;
+
+/** True when the critic's notes ask the person to look at something before approving. */
+export const criticWarns = (critic) => /анхаар|шалгаагүй|амжаагүй|баталгаагүй|эргэлз|болгоомж|тоглуулж үз/i.test(critic?.notes || '');
 const MAX_IMAGES = 10;
 
 export function createDraftStore(pool) {
