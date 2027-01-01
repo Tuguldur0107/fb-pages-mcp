@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { IMAGE_TOPICS, pickTopics, topicPath } from '../src/bot/topics.js';
+import { impliedTopics, IMAGE_TOPICS, pickTopics, topicPath } from '../src/bot/topics.js';
 import { handleEvent, stripRecords, HANDOFF_TEXT, PRICE_OFFER_MARKER, STAFF_ALERT_MARKER, isGreeting, isOfferRequest, promisesStaff, toHistory } from '../src/bot/handler.js';
 import { brandForPage } from '../src/bot/brands.js';
 import { memoryStore, fakeMessenger, fakeNotify, scriptedLlm } from './helpers.js';
@@ -274,6 +274,19 @@ test('the full offer asked again within the limit sends the comparison page inst
   const r = await handleEvent(msg('m2', 'Багцын зургаа дахиад явуулаач'), d);
   assert.deepEqual(r.topicsSent, ['package_compare']);
   assert.equal(d.messenger.sent.filter((s) => s.type === 'image').length, 12);
+});
+
+test('an image the model forgot is added once a day: partner list, customer list, named package', async () => {
+  const partners = 'Хамтрагчид: SmartERP, Odoo ERP, SAP.';
+  const d = deps([{ text: partners }, { text: partners }, { text: 'Стандарт багц 10,570,000₮.' }, { text: 'SAP-тай холбогдоно.' }]);
+  assert.deepEqual((await handleEvent(msg('m1', 'Хэнтэй хамтардаг вэ?'), d)).topicsSent, ['software']);
+  assert.equal((await handleEvent(msg('m2', 'Хамтрагчаа дахиад хэлээч'), d)).topicsSent, undefined);
+  assert.deepEqual((await handleEvent(msg('m3', 'стандарт багц юу вэ?'), d)).topicsSent, ['package_standard']);
+  assert.equal((await handleEvent(msg('m4', 'SAP?'), d)).topicsSent, undefined);
+  assert.deepEqual(impliedTopics('Харилцагчид?', 'BTF, Noyon, Mobicom'), ['customers']);
+  const e = deps([{ text: partners }]);
+  await handleEvent(msg('m1', 'a', ENTRY), e);
+  assert.equal(e.messenger.sent.filter((s) => s.type === 'image').length, 0);
 });
 
 test('unknown topics are dropped, at most 4 go out, and Entry never sends Chipmo images', async () => {
