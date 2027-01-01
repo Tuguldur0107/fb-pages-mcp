@@ -916,7 +916,7 @@ export function createAdminRouter(deps) {
       <td>${esc(x.task || '')}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}${x.draft_id ? `<div class="muted">${draftLink(x.draft_id).slice(3)}</div>` : ''}</td></tr>`).join('')}</table></div>`
       : empty(icon.check, all ? 'Одоогоор өөрчлөлт алга' : 'Одоогоор дууссан ажил алга');
     const ops = `${await opsSection(req, a.key)}${await improveSection(req, a.key)}`;
-    await page(res, a.name, `<div class="stack"><a class="muted" href="/admin/office">← Агентлаг</a>${flash(req.query)}<div class="office">${now}</div>${ops}${kpis}${tabs}
+    await page(res, a.name, `<div class="stack"><a class="muted" href="/admin/office">← Оффис</a>${flash(req.query)}<div class="office">${now}</div>${ops}${kpis}${tabs}
       <div class="card">${list}</div><p class="muted">Сүүлийн ${LOG_DAYS} хоногийн түүх.</p></div>`, { active: 'office', sub: 'Одоо юу хийж байна, юу хийсэн' });
   }));
 

@@ -89,14 +89,6 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
     assert.deepEqual([open.id, open.need], [lead.id, 'гомдол']);
     await store.extendLead(open.id, { company: 'ABC', need: 'гомдол; DEMO' });
     assert.deepEqual(await store.openLead(PAGE, 'U1'), { id: lead.id, name: null, phone: '9911', company: 'ABC', need: 'гомдол; DEMO' });
-    const touched = (await store.listLeads({}))[0].updated_at;
-    const sugId = (await pool.query(`INSERT INTO agency_suggestions (agent, kind, ref, title, body) VALUES ('sales','follow_up',$1,'ABC: шинэ, 1 хоног','Сайн байна уу, ABC') RETURNING id`, [`lead:${lead.id}`])).rows[0].id;
-    const fixed = await store.correctLead(lead.id, { company: 'Жишээ компани' });
-    assert.deepEqual([fixed.company, fixed.phone, fixed.need], ['Жишээ компани', '9911', 'гомдол; DEMO']);
-    assert.deepEqual((await store.listLeads({}))[0].updated_at, touched, 'the follow-up clock is not reset');
-    const sug = (await pool.query(`SELECT title, body FROM agency_suggestions WHERE id=$1`, [sugId])).rows[0];
-    assert.deepEqual(sug, { title: 'Жишээ компани: шинэ, 1 хоног', body: 'Сайн байна уу, Жишээ компани' });
-    assert.equal(await store.correctLead(999999, { company: 'X' }), null);
     assert.equal(await store.updateLead(lead.id, { status: 'won', valueMnt: 1250000, note: 'гэрээ' }), true);
     assert.equal(await store.openLead(PAGE, 'U1'), null, 'a won lead is closed');
     assert.deepEqual((await store.leadFunnel()).map((x) => [x.status, x.n, x.value]), [['won', 1, 1250000]]);

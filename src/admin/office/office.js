@@ -195,7 +195,7 @@ document.addEventListener('click', (e) => {
 // ---------- Talk: the one who passed something on walks over and says it. Real exchanges only (data.talk), the new
 // ones first, then the last seven days again, each with the day and time it happened.
 const layer = $('#of-layer');
-let walking = false; let redraw = false; let turn = -1;
+let walking = false; let redraw = false; let turn = -1; let lastPair = '';
 const told = new Set(data.talk.map((x) => x.key));
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const desk = (k) => $(`.of-p[data-v="${CSS.escape(k)}"]`, root);
@@ -205,7 +205,8 @@ function nextTalk() {
   const fresh = data.talk.find((x) => !told.has(x.key));
   if (fresh) { told.add(fresh.key); if (ok(fresh)) return fresh; }
   const list = [...data.talk].reverse().slice(0, 20);
-  for (let i = 1; i <= list.length; i++) { const n = (turn + i) % list.length; if (ok(list[n])) { turn = n; return list[n]; } }
+  // Two other people than last time where there are any.
+  for (const other of [true, false]) for (let i = 1; i <= list.length; i++) { const n = (turn + i) % list.length; if (ok(list[n]) && !(other && lastPair === `${list[n].from}-${list[n].to}`)) { turn = n; return list[n]; } }
   return null;
 }
 function bubble(text, when, at, W) {
@@ -221,6 +222,7 @@ function bubble(text, when, at, W) {
 const readTime = (t) => 2200 + Math.min(130, t.length) * 45;
 async function play(x) {
   walking = true;
+  lastPair = `${x.from}-${x.to}`;
   const a = desk(x.from); const b = desk(x.to); const box0 = layer.getBoundingClientRect();
   const A = $('svg', a).getBoundingClientRect(); const B = $('svg', b).getBoundingClientRect();
   const w = A.width * 0.72; const h = w * 154 / 104;
@@ -253,7 +255,7 @@ async function play(x) {
 }
 async function talkLoop() {
   for (;;) {
-    await wait(5000);
+    await wait(3500);
     if (document.hidden || dlg.open || busy || still()) continue;
     const x = nextTalk();
     if (x) await play(x).catch((e) => console.error(e));

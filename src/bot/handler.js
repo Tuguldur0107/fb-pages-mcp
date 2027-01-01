@@ -84,17 +84,9 @@ export async function handleComment(ev, deps) {
   // One private reply per person in frequencyDays, across all posts and reels.
   const since = new Date(Date.now() - cfg.frequencyDays * 24 * 3600_000);
   if (await store.commentReplied({ ...key, since })) return { skipped: 'already replied' };
-  // Thanks and good wishes get a polite word without the offer. Kept under its own person key, so a later
-  // question from the same person still gets the normal reply.
-  const courtesy = isCourtesy(ev.text);
-  if (courtesy) {
-    key.fromId = `courtesy:${ev.from_id}`;
-    if (await store.commentReplied({ ...key, since })) return { skipped: 'already thanked' };
-  }
-  const replyText = courtesy ? COURTESY_COMMENT_TEXT : cfg.commentText;
   let sent;
   try {
-    sent = await deps.messenger.privateReply(ev.page_id, ev.comment_id, replyText, courtesy ? null : cfg.commentButton);
+    sent = await deps.messenger.privateReply(ev.page_id, ev.comment_id, cfg.commentText, cfg.commentButton);
   } catch (e) {
     console.error('[bot] private reply failed for comment', ev.comment_id, e.message);
     return { skipped: 'private reply failed', error: e.message };
@@ -104,25 +96,15 @@ export async function handleComment(ev, deps) {
   if (psid) {
     const conv = await store.conversation(ev.page_id, psid, brand.key);
     await store.addMessage(conv.id, 'system', `[Пост/reel-д коммент бичсэн: ${String(ev.text || '').slice(0, 300)}]`);
-    await store.addMessage(conv.id, 'assistant', replyText);
-    if (!courtesy) await store.addMessage(conv.id, 'system', COMMENT_OFFER_MARKER);
+    await store.addMessage(conv.id, 'assistant', cfg.commentText);
+    await store.addMessage(conv.id, 'system', COMMENT_OFFER_MARKER);
   }
-  return courtesy ? { privateReply: true, courtesy, psid } : { privateReply: true, psid };
+  return { privateReply: true, psid };
 }
 
 // A bare greeting carries no request, so it never creates or changes a lead.
 const GREETING = /^((сайн|sain)(\s*(байна|бна|baina|bna))?(\s*(уу|юу|uu|yy))?|(байна|бна)\s*уу|sn\s*bn(\s*uu)?|hi|hello|hey|(өглөө|өдр|орой|үд)[\p{L}]*\s*мэнд|мэнд)(\s+(та|та бүхэн|chipmo|чипмо|entry))?[\s!.?,🙂👋]*$/iu;
 export const isGreeting = (text) => GREETING.test(String(text || '').trim());
-
-// Thanks or good wishes and nothing else: answered politely, never with the price offer.
-const COURTESY = /(баярла(лаа|аа|ж байна)|баяр\s*хүрг|гялайлаа|таларха[жнлх]|мэнд\s*(хүрг|дэвшүүл)|амжилт|ерөө[еёжн]?|өргөжин|тэлэг|сайн\s*сайхн?[аы]?н?|bayarla(laa|a)|bayar\s*hurg|amjilt|\bthank(s| you)?\b|congrat|happy new year|good luck)/iu;
-// Any sign of a question, an interest or a yes keeps the message on the normal path.
-const INTEREST = /[?]|\d{6,}|(?<!\p{L})(үнэ(?!хээр|нч|лэ)|une(?!h)|хэд|хямдрал|санал|захиал|ав(ъя|ья|я|маар|ах|на)(?!\p{L})|худалда[жнв]|демо|багц|шошго|төхөөрөмж|программ|уншигч|принтер|утас|дугаар|хаяг|холбо|мэдээлэл|танилцуулга|сонирх|явуул|илгээ|өгөөч|хэрэгтэй|ямар|яаж|хаана|хэзээ|хэн|яагаад|юу|уу|үү|вэ|бэ|тийм|тэгье|болно|асуу|гомдол|demo|price|how|what|rfid)/iu;
-export function isCourtesy(text) {
-  const t = String(text || '').trim();
-  return t.length > 0 && t.length <= 300 && COURTESY.test(t) && !INTEREST.test(t);
-}
-export const COURTESY_COMMENT_TEXT = 'Баярлалаа! Танд ч бас сайн сайхан бүхнийг хүсэн ерөөе.';
 
 // The menu's "Үнийн санал" and the button under our comment reply ask for the images outright.
 const OFFER_REQUEST = /^үнийн санал(\s+(авах|авъя|авя|өгөөч|явуулаач))?[\s!.?]*$/iu;
@@ -205,9 +187,7 @@ export async function handleEvent(ev, deps) {
   const firstContact = viaComment || (await store.countUserMessagesSince(conv.id, new Date(0))) === 1;
   const offerDue = !!(brand.priceOffer && offerRefs.length
     && !(await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, weekAgo)));
-  // Only while the offer could still go out by itself; later thank-yous in a chat need no special care.
-  const courtesy = offerDue && isCourtesy(ev.text);
-  const autoOffer = offerDue && !courtesy && ((cfg.firstMessage && firstContact) || isOfferRequest(ev.text));
+  const autoOffer = offerDue && ((cfg.firstMessage && firstContact) || isOfferRequest(ev.text));
   // A tap on a suggested question with a saved fixed answer: send it as written, no AI call.
   const ice = /^ICE_([1-4])$/.exec(ev.payload || '');
   const fixed = ice && store.getSetting ? (await getIceAnswers(store, ev.page_id))[Number(ice[1]) - 1] : null;
@@ -229,14 +209,12 @@ export async function handleEvent(ev, deps) {
   else if (offerDue && await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, new Date(0))) {
     system += `\n\nҮнийн саналын зургийг ${cfg.frequencyDays} хоногоос өмнө илгээсэн тул дахин илгээж болно: харилцагч үнэ, багц, үнийн санал сонирхвол send_price_offer дууд. "Өмнө нь илгээсэн, дахин илгээхгүй" гэж бүү хэл.`;
   }
-  if (courtesy) system += '\n\nХарилцагч зөвхөн талархал эсвэл ерөөл бичсэн байна: нэг богино өгүүлбэрээр дулаан хариул. Үнэ, багц бүү дурд, юу сонирхож байгааг бүү асуу, send_price_offer, send_images, save_lead бүү дууд.';
   const before = rows.filter((r) => r.role === 'user').at(-2)?.created_at;
   const idleDays = before ? Math.floor((now - new Date(before)) / (24 * HOUR)) : 0;
   if (idleDays >= 1) {
     system += `\n\nХарилцагч ${idleDays} хоногийн дараа дахин бичиж байна. Өмнө үлдээсэн утас, хүсэлт байвал аль хэдийн бүртгэгдсэн. Зөвхөн сүүлийн мессежид нь хариул. Зүгээр мэндэлсэн бол мэндлээд юугаар туслахыг асуу, save_lead бүү дууд.`;
   }
   const out = await deps.llm.respond({ system, brand, history });
-  if (courtesy) out.actions = out.actions.filter((x) => !['send_price_offer', 'send_images', 'save_lead'].includes(x.name));
 
   const names = new Set(out.actions.map((a) => a.name));
   let text = stripRecords(out.text);

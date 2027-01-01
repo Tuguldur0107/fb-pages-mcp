@@ -182,7 +182,7 @@ export function agentSheet(d, key) {
   const HINT = { sales: 'Ноорог зурвас. Илгээх нь таны ажил, эндээс юу ч явахгүй.', kb: 'Ноорог хариулт. Мэдлэгт нэмэх нь хүний ажил.' };
   const AFTER = key === 'support' ? 'Зөвшөөрвөл ботын зааварт оруулах ажил болж тэмдэглэгдэнэ.' : 'Зөвшөөрвөл дараагийн ажлаасаа эхлэн дагана.';
   const idea = a.idea ? `<h3>Ажлаа сайжруулах санал</h3><ul class="of-sug" data-agent="${esc(key)}"><li><b>${esc(a.idea.title)}</b><p>${esc(a.idea.body)}</p><p class="of-mut">${AFTER}</p><div class="of-act2"><button type="button" data-a="sug" data-v="${Number(a.idea.id)}" data-s="dismissed">Хэрэггүй</button><button type="button" class="of-go" data-a="sug" data-v="${Number(a.idea.id)}" data-s="done">Зөвшөөрөх</button></div></li></ul>` : '';
-  const study = a.study ? `<h3>Сул үеийн судалгаа</h3><p class="of-mut">${esc(a.study.ago)} өмнө</p>${a.study.topic ? `<p><b>${esc(a.study.topic)}</b></p>` : ''}${a.study.finding ? `<p>${esc(a.study.finding)}</p>` : ''}` : '';
+  const study = a.study ? `<h3>Сул үеийн судалгаа</h3><p class="of-mut">${a.study.ago === '0 мин' ? 'Сая' : `${esc(a.study.ago)} өмнө`}</p>${a.study.topic ? `<p><b>${esc(a.study.topic)}</b></p>` : ''}${a.study.finding ? `<p>${esc(a.study.finding)}</p>` : ''}` : '';
   const said = d.talk.filter((x) => x.from === key || x.to === key).slice(-4).reverse();
   const who = (k) => esc(d.agents.find((x) => x.key === k)?.name);
   const talk = said.length ? `<h3>Ярилцсан нь</h3><ul class="of-plain">${said.map((x) => `<li><b>${who(x.from)} → ${who(x.to)}</b> <span class="of-mut">${esc(x.when)}</span><br>${esc(x.text || 'Мэдээлэл дамжуулсан')}${x.reply ? `<br><span class="of-mut">${who(x.to)}: ${esc(x.reply)}</span>` : ''}</li>`).join('')}</ul>` : '';

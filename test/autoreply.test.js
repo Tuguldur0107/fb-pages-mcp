@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handleEvent, isCourtesy, COMMENT_OFFER_MARKER, COURTESY_COMMENT_TEXT, PRICE_OFFER_MARKER } from '../src/bot/handler.js';
+import { handleEvent, COMMENT_OFFER_MARKER, PRICE_OFFER_MARKER } from '../src/bot/handler.js';
 import { brandForPage } from '../src/bot/brands.js';
 import { extractEvents } from '../src/bot/webhook.js';
 import { createSettings, normalizeAutoReply, commentMatches } from '../src/bot/settings.js';
@@ -132,36 +132,4 @@ test('a comment answer gets the comment attachment set, a new chat gets the firs
   await handleEvent(comment('c9', 'үнэ'), d);
   await handleEvent({ type: 'message', page_id: CHIPMO, psid: 'PS-c9', mid: 'x1', text: 'Үнийн санал', payload: 'PRICE_OFFER' }, d);
   assert.deepEqual(d.messenger.sent.filter((s) => s.type === 'image' && s.psid === 'PS-c9').map((s) => s.file.slice(-6)), ['05.png', '06.png']);
-});
-
-// ---------- Thanks and good wishes ----------
-test('isCourtesy: thanks and wishes only; anything asked or wanted stays on the normal path', () => {
-  for (const s of ['баярлалаа.', 'Ажил нь улам өргөжин тэлэг.', 'Баяр хүргэе!', 'Шинэ оны мэнд хүргэе', 'Танай хамт олонд амжилт хүсье', 'Үнэхээр сайхан байна, баярлалаа', 'Thank you!', 'bayarlalaa', 'Talarhaj baina, bayarlalaa', 'Happy New Year', 'Та бүхэнд талархаж байна']) assert.equal(isCourtesy(s), true, s);
-  for (const s of ['', 'Сайн байна уу', 'Баярлалаа, үнэ хэд вэ?', 'баярлалаа. Демо үзье', 'Баярлалаа, 99112233', 'Баярлалаа, үнийн санал явуулаарай', 'тийм, баярлалаа', 'Амжилт! Багц авъя', 'thanks, what is the price', 'Үнийн санал', 'Үнэ', 'сайхан цамц байна', 'Баярлалаа, стандарт нь юу вэ']) assert.equal(isCourtesy(s), false, s);
-});
-
-test('a first message that only thanks gets a reply without images or a lead; a later price question still gets them', async () => {
-  const d = deps([
-    { text: 'Танд ч бас баярлалаа!', actions: [{ name: 'send_price_offer', input: {} }, { name: 'save_lead', input: { phone: '99' } }] },
-    { text: 'Доор илгээлээ.', actions: [{ name: 'send_price_offer', input: {} }] },
-  ], { comments: true, firstMessage: true });
-  const r = await handleEvent({ type: 'message', page_id: CHIPMO, psid: 'U1', mid: 'm1', text: 'баярлалаа.' }, d);
-  assert.equal(r.replied, true);
-  assert.deepEqual(d.messenger.sent.map((s) => s.type), ['text']);
-  assert.equal(d.store.s.leads.length, 0);
-  await handleEvent({ type: 'message', page_id: CHIPMO, psid: 'U1', mid: 'm2', text: 'Үнэ хэд вэ?' }, d);
-  assert.equal(d.messenger.sent.filter((s) => s.type === 'image').length, 11);
-});
-
-test('a well-wishing comment gets one polite reply without the offer; the same person asking later gets the offer', async () => {
-  const d = deps([{ text: 'x' }], { comments: true, firstMessage: true });
-  const r = await handleEvent(comment('C1', 'Ажил нь улам өргөжин тэлэг.'), d);
-  assert.equal(r.courtesy, true);
-  assert.deepEqual([d.messenger.sent[0].text, d.messenger.sent[0].button], [COURTESY_COMMENT_TEXT, null]);
-  assert.ok(!d.store.s.msgs.some((m) => m.text === COMMENT_OFFER_MARKER));
-  assert.equal((await handleEvent(comment('C2', 'Баярлалаа', 'F1', 'P_2'), d)).skipped, 'already thanked');
-  const offer = await handleEvent(comment('C3', 'Үнэ хэд вэ', 'F1', 'P_1'), d);
-  assert.equal(offer.privateReply, true);
-  assert.ok(d.messenger.sent[1].button);
-  assert.equal((await handleEvent(comment('C4', 'Амжилт хүсье', 'F1', 'P_3'), d)).skipped, 'already replied', 'no second message within the limit');
 });
