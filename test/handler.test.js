@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handleEvent, HANDOFF_TEXT, PRICE_OFFER_MARKER, toHistory } from '../src/bot/handler.js';
+import { handleEvent, HANDOFF_TEXT, PRICE_OFFER_MARKER, STAFF_ALERT_MARKER, isGreeting, isOfferRequest, promisesStaff, toHistory } from '../src/bot/handler.js';
 import { brandForPage } from '../src/bot/brands.js';
 import { memoryStore, fakeMessenger, fakeNotify, scriptedLlm } from './helpers.js';
 
@@ -147,4 +147,87 @@ test('unknown questions and handoffs are recorded for the dashboard', async () =
   await handleEvent(msg('m1', 'Та нар хэдэн цагт ажилладаг вэ?'), d);
   const ev = d.store.s.events.map((e) => [e.kind, e.question, e.detail]);
   assert.deepEqual(ev, [['unknown', 'Ажлын цаг?', 'Ажлын цагийн мэдээлэл'], ['handoff', 'Та нар хэдэн цагт ажилладаг вэ?', 'мэдэхгүй асуулт']]);
+});
+
+const ago = (days) => new Date(Date.now() - days * 24 * 3600_000);
+async function oldChat(d, days, psid = 'U1') {
+  const c = await d.store.conversation(CHIPMO, psid, 'chipmo');
+  await d.store.addMessage(c.id, 'user', 'Үнийн санал авах', { mid: `old-${psid}` });
+  await d.store.addMessage(c.id, 'assistant', 'Үнийн саналыг доор илгээлээ.');
+  await d.store.addMessage(c.id, 'system', PRICE_OFFER_MARKER);
+  for (const m of d.store.s.msgs) m.created_at = ago(days);
+}
+const images = (d) => d.messenger.sent.filter((x) => x.type === 'image').length;
+
+test('price offer: the menu button sends the images again once the limit has passed, not before', async () => {
+  const d = deps([{ text: 'Доор илгээлээ.' }]);
+  await oldChat(d, 15);
+  const r = await handleEvent(msg('m1', 'Үнийн санал'), d);
+  assert.equal(r.imagesSent, 11);
+  assert.ok(!/анхны мессеж/.test(d.llm.calls[0].system));
+  await handleEvent(msg('m2', 'Үнийн санал'), d);
+  assert.equal(images(d), 11, 'second press inside the limit sends nothing');
+  const e = deps([{ text: 'ok' }]);
+  await oldChat(e, 3);
+  await handleEvent(msg('m1', 'Үнийн санал'), e);
+  assert.equal(images(e), 0);
+});
+
+test('price offer: after the limit the model is told it may send again', async () => {
+  const d = deps([{ text: 'ok', actions: [{ name: 'send_price_offer', input: {} }] }]);
+  await oldChat(d, 15);
+  await handleEvent(msg('m1', 'Жижиг дэлгүүрт хэд болох вэ?'), d);
+  assert.match(d.llm.calls[0].system, /дахин илгээж болно/);
+  assert.equal(images(d), 11);
+  const e = deps([{ text: 'ok' }]);
+  await oldChat(e, 3);
+  await handleEvent(msg('m1', 'Жижиг дэлгүүрт хэд болох вэ?'), e);
+  assert.ok(!/дахин илгээж болно/.test(e.llm.calls[0].system));
+});
+
+test('a greeting after a break never creates a lead, and the model is told about the break', async () => {
+  const lead = { name: 'save_lead', input: { phone: '8803 2713', company: 'abc llc', need: 'Үнийн санал' } };
+  const d = deps([{ text: 'Сайн байна уу! Танд юугаар туслах вэ?', actions: [lead] }]);
+  await oldChat(d, 15);
+  await d.store.saveLead({ pageId: CHIPMO, psid: 'U1', brand: 'chipmo', phone: '88032713', company: 'abc llc', need: 'Үнийн санал' });
+  await handleEvent(msg('m1', 'Сайн байна уу'), d);
+  assert.equal(d.store.s.leads.length, 1);
+  assert.equal(d.notify.notes.length, 0);
+  assert.match(d.llm.calls[0].system, /15 хоногийн дараа/);
+});
+
+test('the same person asking again extends the open lead; another phone or a closed lead makes a new one', async () => {
+  const say = (need, phone) => ({ text: 'Баярлалаа.', actions: [{ name: 'save_lead', input: { need, phone } }] });
+  const d = deps([say('Үнийн санал', '88032713'), say('DEMO', '+976 8803-2713'), say('DEMO'), say('Гэрээ', '99112233'), say('Шинэ захиалга', '99112233')]);
+  await handleEvent(msg('m1', 'Үнийн санал хэрэгтэй, 88032713'), d);
+  await handleEvent(msg('m2', 'DEMO'), d);
+  await handleEvent(msg('m3', 'DEMO авъя'), d);
+  assert.equal(d.store.s.leads.length, 1);
+  assert.equal(d.store.s.leads[0].need, 'Үнийн санал; DEMO');
+  assert.match(d.notify.notes[1], /Өмнөх лид дахин бичлээ/);
+  await handleEvent(msg('m4', 'Гэрээ хийе, 99112233'), d);
+  assert.equal(d.store.s.leads.length, 2);
+  for (const l of d.store.s.leads) l.status = 'won';
+  await handleEvent(msg('m5', 'Дахиад захиалъя, 99112233'), d);
+  assert.equal(d.store.s.leads.length, 3);
+});
+
+test('a promised staff answer without a hand-off alerts staff once a day and keeps the bot on', async () => {
+  const d = deps([{ text: 'Хаягийн талаарх мэдээллийг ажилтан танд хэлэх болно.' }]);
+  const r = await handleEvent(msg('m1', 'Хаяг чинь хаана вэ?'), d);
+  assert.equal(r.staffAlerted, true);
+  await handleEvent(msg('m2', 'Хаяг?'), d);
+  assert.equal(d.notify.notes.length, 1);
+  assert.match(d.notify.notes[0], /Хаяг чинь хаана вэ/);
+  assert.equal(d.store.s.convs[0].status, 'bot');
+  assert.ok(d.store.s.msgs.some((m) => m.text === STAFF_ALERT_MARKER));
+});
+
+test('text checks: greeting, offer request, staff promise', () => {
+  for (const t of ['Сайн байна уу', 'сайн уу?', 'Сайн байна уу та', 'sn bn uu', 'sain bna uu', 'Hi!', 'Өдрийн мэнд', 'байна уу']) assert.ok(isGreeting(t), t);
+  for (const t of ['Сайн байна уу, үнэ хэд вэ?', 'Сайн байна уу DEMO', 'Сайн байна уу 88032713', 'DEMO', 'Сайн']) assert.equal(isGreeting(t), t === 'Сайн', t);
+  for (const t of ['Үнийн санал', 'Үнийн санал авах', 'үнийн санал өгөөч.']) assert.ok(isOfferRequest(t), t);
+  for (const t of ['Үнийн санал хэзээ ирэх вэ?', 'Үнэ']) assert.ok(!isOfferRequest(t), t);
+  for (const t of ['Менежер удахгүй холбогдоно.', 'Тийм. Эсвэл ажилтан танд хэлэх болно.', 'Албан ёсны саналыг менежер утсаар холбогдож гаргана.']) assert.ok(promisesStaff(t), t);
+  for (const t of ['Утасны дугаараа үлдээвэл менежер холбогдоно.', 'Нэр, утсаа үлдээгээрэй, менежер холбогдож цаг тохирно.', 'Эцсийн үнийг барааны тоогоор ажилтан гаргана.', 'Хэрэв хүсэж байгаа бол ажилтан холбогдоно.']) assert.ok(!promisesStaff(t), t);
 });

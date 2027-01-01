@@ -85,7 +85,12 @@ test('postgres: queue -> worker -> handler -> tables', { skip: !url && 'set TEST
     const [lead] = await store.listLeads({});
     assert.equal(lead.status, 'new');
     assert.ok(lead.conversation_id > 0, 'lead links to its chat');
+    const open = await store.openLead(PAGE, 'U1');
+    assert.deepEqual([open.id, open.need], [lead.id, 'гомдол']);
+    await store.extendLead(open.id, { company: 'ABC', need: 'гомдол; DEMO' });
+    assert.deepEqual(await store.openLead(PAGE, 'U1'), { id: lead.id, name: null, phone: '9911', company: 'ABC', need: 'гомдол; DEMO' });
     assert.equal(await store.updateLead(lead.id, { status: 'won', valueMnt: 1250000, note: 'гэрээ' }), true);
+    assert.equal(await store.openLead(PAGE, 'U1'), null, 'a won lead is closed');
     assert.deepEqual((await store.leadFunnel()).map((x) => [x.status, x.n, x.value]), [['won', 1, 1250000]]);
     assert.equal((await store.listLeads({ status: 'won' })).length, 1);
     const ha = await store.handoffAnswers(new Date(Date.now() - 3600_000));

@@ -58,6 +58,21 @@ export function createPgStore(pool) {
         [l.pageId, l.psid, l.brand, l.name || null, l.phone || null, l.company || null, l.need || null],
       );
     },
+    /** This person's newest lead that is not won or lost. */
+    async openLead(pageId, psid) {
+      return (await one(
+        `SELECT id::int AS id, name, phone, company, need FROM bot_leads
+         WHERE page_id=$1 AND psid=$2 AND status NOT IN ('won','lost') ORDER BY id DESC LIMIT 1`,
+        [pageId, psid],
+      )) || null;
+    },
+    /** Adds what the customer said later; empty values keep what is there. Status, value and note stay as staff set them. */
+    async extendLead(id, { name, phone, company, need }) {
+      await pool.query(
+        `UPDATE bot_leads SET name=coalesce($2,name), phone=coalesce($3,phone), company=coalesce($4,company), need=coalesce($5,need), updated_at=now() WHERE id=$1`,
+        [id, name || null, phone || null, company || null, need || null],
+      );
+    },
     async assetGet(key) {
       return (await one(`SELECT attachment_id FROM bot_assets WHERE key=$1`, [key]))?.attachment_id || null;
     },

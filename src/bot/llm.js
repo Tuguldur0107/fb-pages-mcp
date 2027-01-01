@@ -5,7 +5,7 @@ import Anthropic from '@anthropic-ai/sdk';
 export const TOOLS = {
   save_lead: {
     name: 'save_lead',
-    description: 'Save a sales lead when the customer gives contact details or wants a quote, demo, contract or call back. Call once you have at least a phone number or a name.',
+    description: 'Save a sales lead when the customer gives contact details or wants a quote, demo, contract or call back. Call once you have at least a phone number or a name, and only when the latest message makes a request or gives contact details: never for a greeting, never to repeat a lead already saved.',
     input_schema: {
       type: 'object',
       properties: {

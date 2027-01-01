@@ -37,6 +37,11 @@ async function sendOffer(deps, ev, conv, refs, who) {
   return sent;
 }
 
+const digits = (v) => String(v || '').replace(/\D/g, '').slice(-8);
+// Same contact: the new call brings no phone number that differs from the open lead's.
+const sameContact = (open, l) => !digits(l.phone) || !digits(open.phone) || digits(l.phone) === digits(open.phone);
+const joinNeed = (a, b) => (!b || (a || '').includes(b) ? a : a ? `${a}; ${b}` : b)?.slice(-500) ?? null;
+
 async function autoReplySettings(deps) {
   if (deps.settings) return deps.settings.autoReply();
   return { ...defaultAutoReply({}), firstMessage: !!deps.autoPriceOffer };
@@ -75,6 +80,23 @@ export async function handleComment(ev, deps) {
   }
   return { privateReply: true, psid };
 }
+
+// A bare greeting carries no request, so it never creates or changes a lead.
+const GREETING = /^((сайн|sain)(\s*(байна|бна|baina|bna))?(\s*(уу|юу|uu|yy))?|(байна|бна)\s*уу|sn\s*bn(\s*uu)?|hi|hello|hey|(өглөө|өдр|орой|үд)[\p{L}]*\s*мэнд|мэнд)(\s+(та|та бүхэн|chipmo|чипмо|entry))?[\s!.?,🙂👋]*$/iu;
+export const isGreeting = (text) => GREETING.test(String(text || '').trim());
+
+// The menu's "Үнийн санал" and the button under our comment reply ask for the images outright.
+const OFFER_REQUEST = /^үнийн санал(\s+(авах|авъя|авя|өгөөч|явуулаач))?[\s!.?]*$/iu;
+export const isOfferRequest = (text) => OFFER_REQUEST.test(String(text || '').trim());
+
+// "Менежер удахгүй холбогдоно", "ажилтан танд хэлэх болно". Sentences that first ask for a phone number
+// ("утсаа үлдээвэл менежер холбогдоно") are an offer, not a promise.
+export function promisesStaff(text) {
+  return String(text || '').split(/[.!?\n]+/).some((s) => /(менежер|ажилтан)/iu.test(s)
+    && /(холбогдоно|холбогдох болно|холбогдож|хэлнэ|хэлэх болно|хариулна|хариулах болно|илгээнэ|илгээх болно)/iu.test(s)
+    && !/(үлдээ|(?<!\p{L})бол(?!\p{L})|(?<!(?<!\p{L})эс)вэл|вал|вол|вөл)/iu.test(s));
+}
+export const STAFF_ALERT_MARKER = '[Ажилтанд мэдэгдсэн]';
 
 // Turns stored rows into model history; staff replies are shown to the model as assistant turns.
 export function toHistory(rows) {
@@ -142,8 +164,9 @@ export async function handleEvent(ev, deps) {
   const viaComment = await store.hasMessageSince(conv.id, 'system', COMMENT_OFFER_MARKER, weekAgo);
   const offerRefs = viaComment ? cfg.commentAttachments : cfg.attachments;
   const firstContact = viaComment || (await store.countUserMessagesSince(conv.id, new Date(0))) === 1;
-  const autoOffer = !!(cfg.firstMessage && brand.priceOffer && offerRefs.length && firstContact
+  const offerDue = !!(brand.priceOffer && offerRefs.length
     && !(await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, weekAgo)));
+  const autoOffer = offerDue && ((cfg.firstMessage && firstContact) || isOfferRequest(ev.text));
   // A tap on a suggested question with a saved fixed answer: send it as written, no AI call.
   const ice = /^ICE_([1-4])$/.exec(ev.payload || '');
   const fixed = ice && store.getSetting ? (await getIceAnswers(store, ev.page_id))[Number(ice[1]) - 1] : null;
@@ -157,9 +180,19 @@ export async function handleEvent(ev, deps) {
     return result;
   }
 
-  const history = toHistory(await store.recentMessages(conv.id, deps.historyTurns));
+  const rows = await store.recentMessages(conv.id, deps.historyTurns);
+  const history = toHistory(rows);
   let system = deps.systemPromptFor(brand.key);
-  if (autoOffer) system += `\n\nЭнэ бол харилцагчийн анхны мессеж. Таны хариултын дараа үнийн саналын ${offerRefs.length} хавсралт (зураг, файл) автоматаар илгээгдэнэ: хариултдаа үүнийг нэг өгүүлбэрээр дурд, send_price_offer дуудах шаардлагагүй.`;
+  if (autoOffer) system += `\n\n${firstContact ? 'Энэ бол харилцагчийн анхны мессеж. ' : ''}Таны хариултын дараа үнийн саналын ${offerRefs.length} хавсралт (зураг, файл) автоматаар илгээгдэнэ: хариултдаа үүнийг нэг өгүүлбэрээр дурд, send_price_offer дуудах шаардлагагүй.`;
+  // The history may say the images were sent long ago; the model cannot see dates, so tell it they may go again.
+  else if (offerDue && await store.hasMessageSince(conv.id, 'system', PRICE_OFFER_MARKER, new Date(0))) {
+    system += `\n\nҮнийн саналын зургийг ${cfg.frequencyDays} хоногоос өмнө илгээсэн тул дахин илгээж болно: харилцагч үнэ, багц, үнийн санал сонирхвол send_price_offer дууд. "Өмнө нь илгээсэн, дахин илгээхгүй" гэж бүү хэл.`;
+  }
+  const before = rows.filter((r) => r.role === 'user').at(-2)?.created_at;
+  const idleDays = before ? Math.floor((now - new Date(before)) / (24 * HOUR)) : 0;
+  if (idleDays >= 1) {
+    system += `\n\nХарилцагч ${idleDays} хоногийн дараа дахин бичиж байна. Өмнө үлдээсэн утас, хүсэлт байвал аль хэдийн бүртгэгдсэн. Зөвхөн сүүлийн мессежид нь хариул. Зүгээр мэндэлсэн бол мэндлээд юугаар туслахыг асуу, save_lead бүү дууд.`;
+  }
   const out = await deps.llm.respond({ system, brand, history });
 
   const names = new Set(out.actions.map((a) => a.name));
@@ -174,7 +207,15 @@ export async function handleEvent(ev, deps) {
   const who = `${brand.name} · PSID ${ev.psid}`;
 
   for (const a of out.actions.filter((x) => x.name === 'save_lead')) {
+    if (isGreeting(ev.text)) continue;
     const l = a.input || {};
+    // The same person asking again adds to their open lead instead of making a second one.
+    const open = await store.openLead(ev.page_id, ev.psid);
+    if (open && sameContact(open, l)) {
+      await store.extendLead(open.id, { name: l.name, phone: l.phone, company: l.company, need: joinNeed(open.need, l.need) });
+      await notify.send(`🔁 Өмнөх лид дахин бичлээ (${who})\nУтас: ${l.phone || open.phone || '-'}\nБайгууллага: ${l.company || open.company || '-'}\nХэрэгцээ: ${l.need || '-'}\nСүүлийн мессеж: ${ev.text}`);
+      continue;
+    }
     await store.saveLead({ pageId: ev.page_id, psid: ev.psid, brand: brand.key, name: l.name, phone: l.phone, company: l.company, need: l.need });
     await notify.send(`🧲 Шинэ лид (${who})\nНэр: ${l.name || '-'}\nУтас: ${l.phone || '-'}\nБайгууллага: ${l.company || '-'}\nХэрэгцээ: ${l.need || '-'}\nСүүлийн мессеж: ${ev.text}`);
   }
@@ -194,6 +235,12 @@ export async function handleEvent(ev, deps) {
     await store.addEvent(conv.id, 'handoff', { question: ev.text, detail: handoff.input?.reason || null });
     await store.setStatus(conv.id, 'human', pauseUntil);
     await notify.send(`🙋 Хүн хэрэгтэй (${who})\nШалтгаан: ${handoff.input?.reason || '-'}\nХэрэглэгч: ${ev.text}\nPage Inbox-оос хариулна уу. Бот энэ ярианд ${deps.pauseHours} цаг дуугүй.`);
+  } else if (promisesStaff(text) && !names.has('save_lead') && !(await store.hasMessageSince(conv.id, 'system', STAFF_ALERT_MARKER, dayAgo))) {
+    // The bot told the customer a person will answer but handed nothing over: tell staff, at most once a day per chat.
+    // The bot keeps answering.
+    await store.addMessage(conv.id, 'system', STAFF_ALERT_MARKER);
+    await notify.send(`🙋 Ажилтны хариу хүлээж байна (${who})\nХэрэглэгч: ${ev.text}\nБот: ${text}\nPage Inbox-оос хариулна уу. Бот энэ ярианд хариулсаар байна.`);
+    result.staffAlerted = true;
   }
   return result;
 }
