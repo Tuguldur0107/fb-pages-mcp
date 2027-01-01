@@ -1,6 +1,7 @@
 /* The office scene. Every class starts with "of-" so nothing else in the dashboard is touched.
    Colours follow the page's theme through color-scheme; layout follows the width of the office itself. */
-.of{--of-w1:light-dark(#FBF4E8,#1A2741);--of-w2:light-dark(#EAF0F4,#182A3F);--of-w3:light-dark(#F6E9DC,#2A2437);--of-w4:light-dark(#EAF1E6,#17302F);--of-floor:light-dark(#D9B98E,#3A3040);--of-line:light-dark(#D8CCB8,#33435F);--of-desk:light-dark(#A9784A,#6E5140);--of-desk2:light-dark(#8C5F38,#523B30);container:of/inline-size;font-weight:500;line-height:1.35}
+.of,.of-dlg{--of-w1:light-dark(#FBF4E8,#1A2741);--of-w2:light-dark(#EAF0F4,#182A3F);--of-w3:light-dark(#F6E9DC,#2A2437);--of-w4:light-dark(#EAF1E6,#17302F);--of-floor:light-dark(#D9B98E,#3A3040);--of-line:light-dark(#D8CCB8,#33435F);--of-desk:light-dark(#A9784A,#6E5140);--of-desk2:light-dark(#8C5F38,#523B30);}
+.of{container:of/inline-size;font-weight:500;line-height:1.35}
 .of [hidden],.of-dlg [hidden]{display:none!important}
 .of-grid{display:grid;gap:12px}
 .of-grid button,.of-dlg button{background:none;border:0;padding:0;border-radius:10px;color:inherit;font:inherit;display:block;min-height:0;white-space:normal;cursor:pointer}

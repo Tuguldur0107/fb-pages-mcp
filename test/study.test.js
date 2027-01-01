@@ -6,6 +6,7 @@ import express from 'express';
 import { exchanges } from '../src/agency/talk.js';
 import { createStudies, nextToStudy, parseStudy, scrub, SUBJECTS } from '../src/agency/study.js';
 import { createOpsAgents } from '../src/agency/ops.js';
+import { createTextLlm } from '../src/agency/llm.js';
 import { AGENT_KEYS } from '../src/agency/office.js';
 import { buildOffice } from '../src/agency/office-data.js';
 import { scene, agentSheet, walker, talkCard } from '../src/admin/office/office-scene.js';
@@ -158,4 +159,20 @@ test('dashboard: the owner accepts, withdraws and starts studies; staff cannot',
     assert.equal((await post('/admin/office/designer/study', {})).ok, false, 'not twice in two minutes');
     assert.deepEqual(s.calls.filter((c) => c[0] === 'audit').map((c) => c[1]), ['suggestion_done', 'improve_done', 'improve_withdrawn', 'agent_study']);
   } finally { server.close(); }
+});
+
+test('the AI gets room to think beside its answer, and a cut answer is a failure, not a finding', async () => {
+  const bodies = []; const saved = []; let res;
+  const llm = createTextLlm({ create: async (b) => { bodies.push(b); return res; }, defaultModel: 'claude-haiku-5-5', saveUsage: async (...x) => { saved.push(x); } });
+  res = { stop_reason: 'end_turn', usage: { input_tokens: 9, output_tokens: 4 }, content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: ' ОЛСОН: а ' }] };
+  assert.equal(await llm.text('s', 'u', 500, { purpose: 'study:kb' }), 'ОЛСОН: а');
+  assert.ok(bodies[0].max_tokens >= 3000); assert.equal(bodies[0].output_config.effort, 'medium');
+  await llm.text('s', 'u', 500, { model: 'claude-haiku-4-5' });
+  assert.equal(bodies[1].output_config, undefined);
+  res = { stop_reason: 'max_tokens', usage: { input_tokens: 9, output_tokens: 3500 }, content: [{ type: 'thinking', thinking: '' }] };
+  await assert.rejects(llm.text('s', 'u', 500), /max_tokens/);
+  assert.equal(saved.length, 3, 'a cut answer costs too');
+  const { deps, rows } = studyDeps(); deps.llm = llm;
+  await assert.rejects(createStudies(deps).run('copywriter'));
+  assert.equal(rows[0].status, 'failed');
 });
