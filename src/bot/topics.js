@@ -36,3 +36,20 @@ export function pickTopics(actions, alreadySent = []) {
 }
 
 export const topicMarker = (keys) => `[Зураг илгээсэн: ${keys.map((k) => IMAGE_TOPICS[k].label).join(', ')}]`;
+
+// Names that mark a reply as the partner list or the customer list.
+const NAMED = {
+  software: ['SmartERP', 'Odoo', 'SAP', 'Artlab', 'BizPro ERP'],
+  customers: ['BTF', 'Naran Lifestyle', 'DUMUN', 'Цэмбэгэр', 'NISKO', 'Glory Kids', 'Noyon', 'TONOT', 'Mobicom', 'EVSEG', 'Premier Group'],
+};
+const PACKAGE_ASKED = { package_start: /эхлэл\s+багц/iu, package_standard: /стандарт\s+багц/iu, package_full: /бүрэн\s+багц/iu };
+
+/**
+ * The model sometimes answers in words and forgets send_images. Topics that plainly belong to the turn:
+ * a package the customer names, or a reply that lists 3 or more partner systems or customers.
+ */
+export function impliedTopics(question, reply) {
+  const asked = Object.keys(PACKAGE_ASKED).filter((k) => PACKAGE_ASKED[k].test(question || ''));
+  const named = Object.keys(NAMED).filter((k) => NAMED[k].filter((n) => (reply || '').includes(n)).length >= 3);
+  return [...asked, ...named].slice(0, MAX_TOPIC_IMAGES);
+}

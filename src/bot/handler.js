@@ -2,7 +2,7 @@
 import { costUsd } from './pricing.js';
 import { defaultAutoReply, commentMatches, getIceAnswers } from './settings.js';
 import { sendRefs, bizproPath } from './attachments.js';
-import { pickTopics, topicPath, topicMarker } from './topics.js';
+import { impliedTopics, pickTopics, topicPath, topicMarker } from './topics.js';
 
 export const PRICE_OFFER_MARKER = '[Үнийн саналын 11 зураг илгээсэн]';
 export const COMMENT_OFFER_MARKER = '[Коммент: үнийн санал санал болгосон]';
@@ -254,6 +254,12 @@ export async function handleEvent(ev, deps) {
     let topics = pickTopics(out.actions, offerSent);
     // The full offer went out a few days ago and is not repeated: send the package comparison, so the reply is not an empty promise.
     if (names.has('send_price_offer') && !offerSent.length && !topics.length && cfg.attachments.length) topics = ['package_compare'];
+    // The model answered but sent no image: add the plainly matching one, at most once a day per chat.
+    if (!topics.length && !offerSent.length && text && !names.has('handoff_to_human')) {
+      for (const k of impliedTopics(ev.text, text)) {
+        if (!(await store.hasMessageSince(conv.id, 'system', topicMarker([k]), dayAgo))) topics.push(k);
+      }
+    }
     if (topics.length) result.topicsSent = await sendTopics(deps, ev, conv, topics, who);
   }
 
