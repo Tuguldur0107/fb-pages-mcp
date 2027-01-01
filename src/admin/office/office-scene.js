@@ -172,8 +172,8 @@ export function boostSheet(d) {
   const past = b.past.map((x) => `<li><b>${esc(x.word)}</b> ${esc(x.page)}: ${esc(x.text.split('\n')[0].slice(0, 70))}<br><span class="of-mut">${['stopped', 'finished'].includes(x.status) ? `${x.spend === null ? '…' : usd(x.spend)} / ${usd(x.cents)}, ${Number(x.chats || 0)} чат` : x.error ? esc(x.error) : `${usd(x.cents)}, ${Number(x.days)} хоног`}</span></li>`).join('');
   return `<div class="of-body"><h2 id="of-h">Бүүст</h2><p class="of-mut">${b.month === null ? 'Зардлын хязгаар тавиагүй тул бүүст унтраалттай.' : `Энэ сард ${usd(b.used)} / ${usd(b.month)}. Нэг бүүстэд ${usd(b.most)} хүртэл.`} <a href="/admin/boosts">Тохиргоо</a></p>
 ${b.soon ? '<p class="of-warn">Meta-гийн зарын холболтын хугацаа удахгүй дуусна. <a href="/admin/boosts">Дахин холбох</a></p>' : ''}
-${b.running.length ? `<h3>Явж байгаа</h3><ul class="of-sug">${b.running.map(boostRun).join('')}</ul>` : ''}
 ${b.pending.length ? `<h3>Таны шийдвэр хүлээж буй</h3><ul class="of-sug">${b.pending.map((x) => boostAsk(d, x)).join('')}</ul>` : ''}
+${b.running.length ? `<h3>Явж байгаа</h3><ul class="of-sug">${b.running.map(boostRun).join('')}</ul>` : ''}
 <p><button type="button" class="of-link" data-a="bfind">Analyst-аар пост сонгуулах</button></p>
 ${past ? `<h3>Өмнөх</h3><ul class="of-plain">${past}</ul>` : ''}</div>`;
 }
