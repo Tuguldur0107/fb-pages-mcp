@@ -13,6 +13,7 @@ import { createOfficeStore, AGENTS } from './office.js';
 import { createOpsStore, createOpsAgents } from './ops.js';
 import { createTalkStore } from './talk.js';
 import { createStudyStore, createStudies } from './study.js';
+import { createTextLlm } from './llm.js';
 import { costUsd } from '../bot/pricing.js';
 import { brandForPage, BRANDS } from '../bot/brands.js';
 import { loadKb } from '../bot/prompt.js';
@@ -62,15 +63,15 @@ export const opsStore = createOpsStore(pool);
 function opsLlm() {
   if (!config.bot.anthropicKey) return null;
   const client = new Anthropic({ apiKey: config.bot.anthropicKey });
-  return {
-    async text(system, user, maxTokens, { model = config.agencyOps.model, purpose = 'ops' } = {}) {
-      const res = await client.messages.create({ model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] });
-      await pool.query(`INSERT INTO agency_ai_usage (purpose, model, input_tokens, output_tokens) VALUES ($1,$2,$3,$4)`, [purpose, model, res.usage?.input_tokens || 0, res.usage?.output_tokens || 0])
+  return createTextLlm({
+    create: (body) => client.messages.create(body),
+    defaultModel: config.agencyOps.model,
+    async saveUsage(purpose, model, usage) {
+      await pool.query(`INSERT INTO agency_ai_usage (purpose, model, input_tokens, output_tokens) VALUES ($1,$2,$3,$4)`, [purpose, model, usage.input_tokens || 0, usage.output_tokens || 0])
         .catch((e) => console.error('[agency/ops] usage not saved:', e.message));
-      console.log(`[agency/ops] ${purpose}: ${model} in ${res.usage?.input_tokens} out ${res.usage?.output_tokens}`);
-      return res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim() || null;
+      console.log(`[agency/ops] ${purpose}: ${model} in ${usage.input_tokens} out ${usage.output_tokens}`);
     },
-  };
+  });
 }
 
 // Brand pages only (Chipmo2/3 are unrelated empty pages and are left out).

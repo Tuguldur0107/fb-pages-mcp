@@ -33,7 +33,7 @@ export function poseOf(row, { needs = 0, study = null, idea = false, now = Date.
   if (study?.status === 'working' && now - new Date(study.created_at) < 10 * MIN) return { pose: 'study', word: 'Судалж байна' };
   if (idea) return { pose: 'idea', word: 'Санаа гаргасан' };
   const read = study?.finished_at && study.status !== 'failed' ? now - new Date(study.finished_at).getTime() : Infinity;
-  if (read < READING && read < age) return { pose: 'study', word: `${span(read)} өмнө судалсан` };
+  if (read < READING && read < age) return { pose: 'study', word: read < MIN ? 'Сая судалсан' : `${span(read)} өмнө судалсан` };
   if (!row) return { pose: 'rest', word: 'Ажил хүлээж байна' };
   if (age > QUIET_AFTER) return { pose: 'rest', word: `${span(age)} ажилгүй` };
   if (row.status === 'working') return { pose: 'rest', word: `${span(age)} шинэчлээгүй` };
