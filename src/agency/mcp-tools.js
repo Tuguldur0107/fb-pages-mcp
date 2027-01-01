@@ -14,8 +14,10 @@ import { AGENT_KEYS, AGENT_STATUSES } from './office.js';
 import { approvals, draftStore, officeStore, savePoster, opsStore, opsAgents } from './index.js';
 import { buildBoard, draftDetail, mediaReader } from './board.js';
 import { videoFrames, previewVideo } from '../media.js';
+import { createAutolog } from './autolog.js';
 
 export function registerAgencyTools(server, { wrap, resolvePages }) {
+  const autolog = createAutolog(officeStore);
   server.registerTool('agency_playbook', {
     title: 'Content studio playbook',
     description: 'The poster team\'s roles (Санаачлагч, Копирайтер, Дизайнер, Постер эвлүүлэгч, Шүүмжлэгч), pipeline, hard rules, brand kits and the critic checklist. Read it before planning or making any Chipmo or Entry post.',
@@ -84,6 +86,7 @@ export function registerAgencyTools(server, { wrap, resolvePages }) {
       pageId: p.id, pageName: p.name, brand: brandKitForPage(p.id)?.key, caption: a.caption, imageUrls: a.image_urls || [], videoUrl: a.video_url || null,
       scheduleAt, scheduleAtLabel: scheduleAt ? fmtLocal(scheduleAt) : '', idea: a.idea, critic: a.critic, createdBy: 'Контент студи',
     });
+    await autolog.submitted(d, { reel: !!a.video_url });
     return { draft_id: d.id, status: d.status, page: p.name, review_at: `${config.baseUrl}/admin/approvals`, note: 'Waiting for the owner\'s approval. Not published.' };
   }));
 
