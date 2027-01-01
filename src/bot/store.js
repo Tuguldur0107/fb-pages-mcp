@@ -77,6 +77,27 @@ export function createPgStore(pool) {
         [id, name || null, phone || null, company || null, need || null],
       );
     },
+    /**
+     * Corrects a lead's details by hand. Only the fields given change; status, value, note and updated_at (which
+     * times the follow-up) stay. An open follow-up suggestion showing the old name or company gets the new one.
+     */
+    async correctLead(id, { name, phone, company, need }) {
+      const old = await one(`SELECT name, company FROM bot_leads WHERE id=$1`, [id]);
+      if (!old) return null;
+      const lead = await one(
+        `UPDATE bot_leads SET name=coalesce($2,name), phone=coalesce($3,phone), company=coalesce($4,company), need=coalesce($5,need)
+         WHERE id=$1 RETURNING id::int AS id, name, phone, company, need, status`,
+        [id, name || null, phone || null, company || null, need || null],
+      );
+      for (const k of ['name', 'company']) {
+        if (!old[k] || old[k] === lead[k]) continue;
+        await pool.query(
+          `UPDATE agency_suggestions SET title=replace(title,$2,$3), body=replace(body,$2,$3) WHERE ref=$1 AND status='pending'`,
+          [`lead:${id}`, old[k], lead[k]],
+        );
+      }
+      return lead;
+    },
     async assetGet(key) {
       return (await one(`SELECT attachment_id FROM bot_assets WHERE key=$1`, [key]))?.attachment_id || null;
     },
