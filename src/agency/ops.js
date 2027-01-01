@@ -54,7 +54,7 @@ export function pipelineText({ leads, scored, due, drafts }) {
   for (const l of leads) by[l.status || 'new'] = (by[l.status || 'new'] || 0) + 1;
   const counts = Object.entries(STATUS_MN).filter(([k]) => by[k]).map(([k, t]) => `${t} ${by[k]}`).join(', ') || 'лид алга';
   const top = scored.filter((x) => x.score > 0).slice(0, 5).map((x) => `• ${who(x.lead)}: ${x.score} оноо (${x.reasons.join(', ')})`);
-  const lines = [`💼 Борлуулалт: ${counts}`];
+  const lines = [`💼 Sales: ${counts}`];
   if (top.length) lines.push('', 'Хамгийн халуун:', ...top);
   if (due.length) lines.push('', `Дагах ${due.length} лид:`, ...due.slice(0, 8).map((d) => `• ${who(d.lead)}: ${STATUS_MN[d.lead.status || 'new']}, ${d.days} хоног`));
   if (drafts) lines.push('', `${drafts} дагах зурвасын ноорог /admin/office/sales дээр хүлээж байна. Илгээхээс өмнө хүн уншина.`);
@@ -160,6 +160,10 @@ export function createOpsStore(pool) {
     async decide(id, { status, by }) {
       return (await pool.query(`UPDATE agency_suggestions SET status=$2, decided_by=$3, decided_at=now() WHERE id=$1 AND status='pending'`, [id, status, by])).rowCount === 1;
     },
+    /** Stops following an improvement that was accepted earlier. */
+    async withdraw(id, { by }) {
+      return (await pool.query(`UPDATE agency_suggestions SET status='dismissed', decided_by=$2, decided_at=now() WHERE id=$1 AND status='done' AND kind='improve'`, [id, by])).rowCount === 1;
+    },
     async addReport({ agent, periodStart, periodEnd, data, text }) {
       return (await pool.query(
         `INSERT INTO agency_reports (agent, period_start, period_end, data, text) VALUES ($1,$2,$3,$4,$5) RETURNING id::int AS id`,
@@ -176,6 +180,14 @@ export function createOpsStore(pool) {
   };
 }
 
+// ---------- Improvements the agents proposed (src/agency/study.js) ----------
+export const isImprove = (s) => s.kind === 'improve';
+/** Changes the owner accepted for one agent, as lines for its instructions. */
+export async function rulesOf(ops, agent) {
+  const rows = ops?.listSuggestions ? await ops.listSuggestions({ agent, status: 'done', limit: 50 }).catch(() => []) : [];
+  return rows.filter(isImprove).slice(0, 5).map((s) => s.title);
+}
+
 // ---------- The agents ----------
 /**
  * deps: { store (bot store), ops (createOpsStore), office, drafts, notify, llm?: { text(system, user, maxTokens) },
@@ -186,7 +198,12 @@ export function createOpsAgents(deps) {
   const now = () => (deps.now ? deps.now() : new Date());
   const tz = deps.tzOffsetMinutes ?? 480;
   const status = (agent, s, task) => deps.office.setStatus(agent, { status: s, task }).catch(() => {});
-  const ask = async (system, user, max = 500) => (deps.llm ? deps.llm.text(system, user, max).catch((e) => { console.error(`[agency/ops] AI: ${e.message}`); return null; }) : null);
+  // An improvement the owner accepted is part of that agent's instructions from then on.
+  const ask = async (agent, system, user, max = 500) => {
+    if (!deps.llm) return null;
+    const own = await rulesOf(deps.ops, agent);
+    return deps.llm.text(own.length ? `${system}\n\nЭзэмшигчийн зөвшөөрсөн сайжруулалт, үүнийг мөрд:\n${own.map((x) => `- ${x}`).join('\n')}` : system, user, max, { purpose: agent }).catch((e) => { console.error(`[agency/ops] AI: ${e.message}`); return null; });
+  };
 
   async function sales() {
     await status('sales', 'working', 'Лидүүдийг дүгнэж, дагах жагсаалт гаргаж байна');
@@ -200,7 +217,7 @@ export function createOpsAgents(deps) {
     for (const d of due.slice(0, 10)) {
       const l = d.lead;
       const inWindow = inMessagingWindow(lastAt.get(l.id), now());
-      const text = inWindow ? await ask(
+      const text = inWindow ? await ask('sales',
         'Чи Монгол B2B компанийн борлуулалтын менежерийн туслах. Харилцагчид Messenger-ээр илгээх богино, эелдэг дагах зурвасын НООРОГ бич: 2-3 өгүүлбэр, монголоор, үнэ болон хөнгөлөлт зохиохгүй, нэг тодорхой асуултаар төгсгө. Зөвхөн зурвасын текстийг бич.',
         `Харилцагч: ${who(l)}\nХэрэгцээ: ${l.need || '-'}\nЯвц: ${STATUS_MN[l.status || 'new']}, ${d.days} хоног хариугүй`,
         300,
@@ -227,11 +244,11 @@ export function createOpsAgents(deps) {
       out.push({ page: p.name, brand: p.brand, ...analyzePosts(posts, { countFrom: from }) });
     }
     const facts = out.map((r) => `${r.page}: ${r.posts} пост (тооцоогүй ${r.skipped}), үзэлт ${r.reach}, реакц ${r.reactions}, коммент ${r.comments}, хуваалцсан ${r.shares}. Шилдэг: ${r.best.map((b) => `"${b.text}" (${b.engagement})`).join('; ') || '-'}`).join('\n');
-    const insight = await ask(
+    const insight = await ask('analyst',
       'Чи Facebook пэйжийн анализч. Өгөгдсөн тооноос дараагийн долоо хоногийн контентод хэрэгтэй 3 дүгнэлт гарга (юу ажилласан, юу ажиллаагүй, юуг дахин турших). Тоо бага бол "өгөгдөл хангалтгүй" гэж шударгаар хэл. Монголоор, богино жагсаалтаар.',
       facts, 400,
     );
-    const text = [`📊 Анализч: ${start.toISOString().slice(0, 10)}–${end.toISOString().slice(0, 10)}`, facts, insight ? `\n${insight.trim()}` : '', from > start ? `\n${from.toISOString().slice(0, 10)}-ээс өмнөх постыг тооцоогүй (апп Live болохоос өмнө олон нийтэд харагдахгүй байсан).` : ''].filter(Boolean).join('\n');
+    const text = [`📊 Analyst: ${start.toISOString().slice(0, 10)}–${end.toISOString().slice(0, 10)}`, facts, insight ? `\n${insight.trim()}` : '', from > start ? `\n${from.toISOString().slice(0, 10)}-ээс өмнөх постыг тооцоогүй (апп Live болохоос өмнө олон нийтэд харагдахгүй байсан).` : ''].filter(Boolean).join('\n');
     await deps.ops.addReport({ agent: 'analyst', periodStart: start, periodEnd: end, data: { pages: out, countFrom: from }, text });
     await deps.notify.send(text);
     await status('analyst', 'done', `Долоо хоногийн тайлан: ${out.reduce((s, r) => s + r.posts, 0)} пост шинжилсэн`);
@@ -245,7 +262,7 @@ export function createOpsAgents(deps) {
     let made = 0;
     for (const g of groups) {
       const knowledge = g.brand ? await deps.kb(g.brand).catch(() => '') : '';
-      const proposal = await ask(
+      const proposal = await ask('kb',
         'Чи чатботын мэдлэгийн сангийн редактор. Харилцагчийн асуултад хариулахад мэдлэгийн санд юу дутуу байгааг тодорхойлж, нэмэх богино хэсгийн НООРОГ бич. Мэдэхгүй баримтыг (үнэ, хугацаа, утас) зохиохгүй: оронд нь [ЛИЛ БӨГЛӨНӨ] гэж үлдээ. Хэрэв мэдлэгт хариулт аль хэдийн байгаа бол "Мэдлэгт байгаа:" гэж эхлээд аль хэсэг болохыг хэл.',
         `Асуулт (${g.count} удаа): ${g.question}\n\nОдоогийн мэдлэг:\n${knowledge.slice(0, 24000)}`,
         500,
@@ -254,7 +271,7 @@ export function createOpsAgents(deps) {
       await deps.ops.addSuggestion({ agent: 'kb', kind: 'kb_edit', ref: questionRef(g.brand, g.question), title: `${g.brand ? `${g.brand}: ` : ''}${g.question.slice(0, 120)} (${g.count} удаа)`, body });
       made++;
     }
-    if (made) await deps.notify.send(`📚 Мэдлэгийн сан: ботын хариулж чадаагүй ${events.length} асуултаас ${made} нэмэлтийн санал гаргасан. /admin/office/kb дээр шалгана уу. Мэдлэгийг хүн батлахаас өмнө өөрчлөхгүй.`);
+    if (made) await deps.notify.send(`📚 Librarian: ботын хариулж чадаагүй ${events.length} асуултаас ${made} нэмэлтийн санал гаргасан. /admin/office/kb дээр шалгана уу. Мэдлэгийг хүн батлахаас өмнө өөрчлөхгүй.`);
     await status('kb', 'done', made ? `${made} мэдлэгийн нэмэлт санал болгосон` : 'Шинэ хариулаагүй асуулт алга');
     return { events: events.length, suggestions: made, top: groups.map((g) => ({ question: g.question, count: g.count, brand: g.brand })) };
   }

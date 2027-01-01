@@ -48,6 +48,9 @@ export const config = {
     // The analyst ignores posts before this day: until the Meta app went Live they were not shown to the public.
     countFrom: process.env.AGENCY_COUNT_FROM || '2027-01-01T00:00:00+08:00',
     intervalMs: Number(process.env.AGENCY_OPS_INTERVAL_MS || 10 * 60_000),
+    // Idle agents look into their own results, one at a time (src/agency/study.js). AGENCY_STUDY=0 turns it off.
+    study: process.env.AGENCY_STUDY !== '0',
+    studyModel: process.env.AGENCY_STUDY_MODEL || process.env.BOT_MODEL_HARD || 'claude-sonnet-5-5',
   },
 };
 

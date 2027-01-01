@@ -42,6 +42,11 @@ export function sampleDeps({ now = Date.now(), tz = 480 } = {}) {
   const st = (agent, status, task, a, progress = null) => ({ agent, status, task, note: null, progress, draft_id: null, updated_at: ago(a) });
   const desk = [st('manager', 'waiting', 'Өглөөний тайлан илгээсэн', 2 * H), st('strategist', 'done', 'Долоо хоногийн 5 санаа', 8 * H), st('copywriter', 'working', '6 дахь постын текст', 5 * M, 40), st('designer', 'working', '6 дахь постын загвар', 9 * M, 60), st('composer', 'done', '5 постер эвлүүлсэн', 8 * H, 100), st('critic', 'done', '5 пост шалгасан', 8 * H), st('video', 'done', 'Reel бэлэн', 9 * D), st('sales', 'done', '3 нээлттэй лид дүгнэсэн', 2 * H), st('kb', 'idle', null, 4 * D)];
   const suggestions = [{ id: 1, agent: 'sales', ref: 'lead:3', title: 'Г. Тэмүүлэн, Дээж Агуулах: үнийн санал өгсөн, 6 хоног', body: 'Messenger-ийн 24 цаг хаагдсан. Утсаар залгах: 5550 0103', created_at: ago(2 * H) }, { id: 2, agent: 'kb', ref: 'q:chipmo:лизингээр авч болох уу', title: 'chipmo: Лизингээр авч болох уу? (1 удаа)', body: '## Төлбөрийн нөхцөл\nЛизинг: [ЛИЛ БӨГЛӨНӨ]', created_at: ago(3 * D) }];
+  suggestions.push({ id: 3, agent: 'copywriter', kind: 'improve', ref: 'improve:copywriter', title: 'Долоо хоногт хоёр постыг DEMO-гоос өөр уриалгаар төгсгө.', body: 'Сүүлийн 8 постын 6 нь «DEMO гээд бичээрэй» гэж төгссөн.', status: 'pending', created_at: ago(2 * H) });
+  const studies = [
+    { id: 2, agent: 'copywriter', status: 'done', topic: 'Уриалга хэт давтагдаж байна', finding: 'Сүүлийн 8 постын 6 нь «DEMO гээд бичээрэй» гэж төгссөн.', to_agent: 'strategist', created_at: ago(2 * H), finished_at: ago(2 * H) },
+    { id: 1, agent: 'video', status: 'done', topic: 'Reel-ийн оноо', finding: 'Хуучин дуу ашигласан 2 reel 7/10 авсан, шинэ нь 8/10.', to_agent: 'copywriter', created_at: ago(20 * H), finished_at: ago(20 * H) },
+  ];
   const settings = new Map();
   const users = [{ id: 1, username: 'jishee', name: 'Жишээ Ажилтан', role: 'staff', active: true, pending: false, last_login_at: ago(D), created_at: ago(9 * D) }, { id: 2, username: 'fb_1', name: 'Дээж Хүсэлт', role: 'staff', active: false, pending: true, fb_id: '1', created_at: ago(H) }];
   const day = (i) => new Date(now + tz * M - i * D).toISOString().slice(0, 10);
@@ -86,11 +91,15 @@ export function sampleDeps({ now = Date.now(), tz = 480 } = {}) {
         drafts, approvals,
         office: { async list() { return desk; }, async log(limit, agent) { return desk.filter((d) => !agent || d.agent === agent).map((d) => ({ ...d, created_at: d.updated_at })); }, async doneCounts() { return { strategist: { week: 3, month: 9, last_done_at: ago(8 * H) }, composer: { week: 4, month: 12, last_done_at: ago(8 * H) } }; } },
         ops: {
-          async countSuggestions() { return suggestions.length; }, async listSuggestions({ agent = null } = {}) { return suggestions.filter((s) => !agent || s.agent === agent); },
-          async decide(id) { const i = suggestions.findIndex((s) => s.id === id); if (i < 0) return false; suggestions.splice(i, 1); return true; },
+          async countSuggestions() { return suggestions.filter((s) => (s.status || 'pending') === 'pending').length; }, async listSuggestions({ agent = null, status = 'pending' } = {}) { return suggestions.filter((s) => (!agent || s.agent === agent) && (!status || (s.status || 'pending') === status)); },
+          async decide(id, { status }) { const s = suggestions.find((x) => x.id === id && (x.status || 'pending') === 'pending'); if (s) s.status = status; return !!s; },
+          async withdraw(id) { const s = suggestions.find((x) => x.id === id && x.status === 'done' && x.kind === 'improve'); if (s) s.status = 'dismissed'; return !!s; },
           async latestReports({ agent }) { return agent === 'analyst' ? [{ id: 1, agent, created_at: ago(D), text: 'Жишээ тайлан', data: { pages: [{ page: 'Chipmo', best: [{ id: '103_2', text: 'Өмнөх долоо хоногийн пост', engagement: 41, views: 630 }, { id: '103_8', text: 'Оньсого', engagement: 22, views: 390 }, { id: '103_9', text: 'Кейс', engagement: 9, views: 240 }] }] } }] : []; },
         },
         runOps: {},
+        talk: { async list() { return [{ id: 1, from_agent: 'critic', to_agent: 'composer', text: '#32: барааны тоог зурагтай тулгаад дахин өгөөрэй', draft_id: 32, created_at: ago(7 * H) }]; } },
+        studyStore: { async list() { return studies; } },
+        async study(agent) { const x = { id: studies.length + 1, agent, status: 'done', topic: 'Жишээ судалгаа', finding: 'Сүүлийн 5 постын 3 нь ижил уриалгаар төгссөн.', to_agent: 'strategist', created_at: new Date(), finished_at: new Date() }; studies.unshift(x); suggestions.push({ id: 50 + studies.length, agent, kind: 'improve', ref: `improve:${agent}`, title: 'Дараагийн постод өөр уриалга турш.', body: x.finding, status: 'pending', created_at: new Date() }); calls.push(['study', agent]); return { ...x, proposal: 'x' }; },
         async scheduled(id) { return id === '103' ? [{ id: '103_77', message: 'Business Suite-ээс товлосон пост', scheduled_publish_time: at(4, 12) / 1000 }] : []; },
       },
     },

@@ -45,6 +45,12 @@
 @container of (min-width:820px) and (max-width:1060px){.of-res .of-tv{flex-basis:110px}.of-res .of-p{width:84px}.of-hall .of-p{width:88px}.of-q button{width:60px}}
 @container of (min-width:520px) and (max-width:819px){.of-six{grid-template-columns:repeat(6,minmax(0,1fr));align-items:end}.of-hall{flex-wrap:nowrap}.of-q{flex:1;justify-content:flex-start}.of-res{flex-wrap:nowrap}}
 
+/* talk: who walked over and what was said */
+.of{position:relative}.of-layer{position:absolute;inset:0;pointer-events:none;z-index:3}.of-walker{position:absolute;left:0;top:0}.of-walker svg{display:block;width:100%;height:100%;overflow:visible}.of-away .of-me{visibility:hidden}
+.of-bubble{position:absolute;width:max-content;max-width:min(250px,76%);background:var(--surface);color:var(--text);border:1px solid var(--of-line);border-radius:14px;padding:8px 12px;font-size:13px;font-weight:600;line-height:1.35;box-shadow:0 8px 24px rgba(8,14,26,.28);overflow-wrap:anywhere}.of-bubble time{display:block;font-size:11px;font-weight:600;color:var(--text-2)}.of-bubble::after{content:"";position:absolute;left:var(--tip,50%);bottom:-7px;width:12px;height:12px;margin-left:-6px;background:inherit;border:inherit;border-width:0 1px 1px 0;transform:rotate(45deg)}
+.of-talk{grid-column:1/-1;background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:16px 18px;min-width:0}.of-talk h2{font:800 17px/1.2 Manrope,Inter,sans-serif;margin:0 0 8px}.of-talk ul{list-style:none;margin:0;padding:0;max-height:420px;overflow:auto;overscroll-behavior:contain}.of-talk li{display:flex;gap:12px;padding:10px 0;border-top:1px solid var(--border);align-items:flex-start}.of-talk li:first-child{border:0}.of-talk li>div{flex:1;min-width:0}.of-av{width:40px;flex:none}.of-av svg{display:block;width:100%;overflow:visible}.of-by{margin:0;font-size:13px;color:var(--text-2)}.of-by b{color:var(--text)}.of-by time{margin-left:8px;white-space:nowrap}.of-say{margin:3px 0 0;overflow-wrap:anywhere}.of-re{background:var(--surface-2);border-radius:4px 14px 14px 14px;padding:8px 12px;margin-top:6px;width:fit-content;max-width:100%}.of-th{flex:none}.of-th svg{display:block;width:44px;height:55px;border-radius:6px;overflow:hidden}
+.of-dlg .of-link{color:var(--link);font-weight:600;min-height:44px}.of-body .of-sug .of-mut{font-size:13px}
+
 /* sheets */
 .of-dlg{border:0;padding:0;margin:auto auto 0;width:100%;max-width:620px;max-height:92dvh;background:var(--surface);color:var(--text);border-radius:22px 22px 0 0;box-shadow:0 -12px 40px rgba(8,14,26,.35);overflow:hidden}
 .of-dlg[open]{display:flex;flex-direction:column}.of-dlg::backdrop{background:rgba(7,13,24,.6)}
@@ -78,6 +84,9 @@
  .of-ty{animation:of-ty .5s infinite alternate}.of-l8{animation-delay:.25s}@keyframes of-ty{to{transform:translateY(-3px)}}
  .of-wv{animation:of-wv .9s infinite alternate ease-in-out;transform-origin:100px 100px}@keyframes of-wv{from{transform:rotate(-3deg)}to{transform:rotate(4deg)}}
  .of-up{animation:of-up 2.4s infinite}@keyframes of-up{0%{opacity:0;transform:translate(0,8px)}50%{opacity:1}100%{opacity:0;transform:translate(8px,-10px)}}
+ .of-look{animation:of-look 3.2s infinite alternate ease-in-out}@keyframes of-look{from{transform:translate(-34px,-2px)}to{transform:translate(0,4px)}}
+ .of-glow{animation:of-glow 2.6s infinite alternate}@keyframes of-glow{from{opacity:.65}to{opacity:1}}
+ .of-go2 .of-lg{animation:of-lg .28s infinite alternate ease-in-out;transform-origin:50% 136px}.of-go2 .of-lg2{animation-direction:alternate-reverse}@keyframes of-lg{from{transform:rotate(-22deg)}to{transform:rotate(22deg)}}.of-go2 svg{animation:of-step .28s infinite alternate}@keyframes of-step{to{transform:translateY(-3px)}}
  .of-rg{animation:of-rg .18s infinite alternate;transform-origin:116px 30px}@keyframes of-rg{from{transform:rotate(-4deg)}to{transform:rotate(4deg)}}
 }
 .of-still *{animation:none!important}

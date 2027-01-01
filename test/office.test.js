@@ -33,8 +33,15 @@ test('poses come from the real status', () => {
   assert.equal(poseOf(row('working', 5 * H), { now }).pose, 'rest', 'an old "working" is not shown as typing');
   assert.equal(poseOf(row('done', H), { now }).pose, 'done');
   assert.equal(poseOf(row('waiting', H), { now }).pose, 'rest');
-  assert.deepEqual(poseOf(row('done', 9 * 24 * H), { now }), { pose: 'sleep', word: '9 хоног чимээгүй' });
-  assert.equal(poseOf(null, { now }).pose, 'sleep');
+  assert.deepEqual(poseOf(row('done', 9 * 24 * H), { now }), { pose: 'rest', word: '9 хоног ажилгүй' });
+  assert.deepEqual(poseOf(null, { now }), { pose: 'rest', word: 'Ажил хүлээж байна' });
+  const study = (status, age) => ({ status, created_at: new Date(now - age), finished_at: status === 'working' ? null : new Date(now - age) });
+  assert.equal(poseOf(null, { now, study: study('working', 60_000) }).word, 'Судалж байна');
+  assert.equal(poseOf(null, { now, study: study('working', H) }).pose, 'rest', 'a study that never finished is not shown as running');
+  assert.deepEqual(poseOf(row('done', 9 * 24 * H), { now, study: study('done', 2 * H) }), { pose: 'study', word: '2 цаг өмнө судалсан' });
+  assert.equal(poseOf(row('done', H), { now, study: study('done', 2 * H) }).pose, 'done', 'work after the study counts more');
+  assert.equal(poseOf(null, { now, idea: true, study: study('done', H) }).pose, 'idea');
+  assert.equal(poseOf(row('working', 1), { now, idea: true }).pose, 'work');
   assert.equal(poseOf(row('working', 1), { needs: 2, now }).pose, 'hand', 'a decision for the viewer comes first');
 });
 

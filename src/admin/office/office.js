@@ -1,6 +1,6 @@
 // The living part of the office: refreshes the scene, opens the sheets and sends decisions. Every decision
 // goes to the same routes as the approvals page; nothing is approved without a press on a labelled button.
-import { scene, handsLine, postSheet, agentSheet, waitSheet, daySheet, slides, storySheet, approveLabel } from './office-scene.js';
+import { scene, walker, handsLine, postSheet, agentSheet, waitSheet, daySheet, slides, storySheet, approveLabel } from './office-scene.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const root = $('#of-scene'); const dlg = $('#of-dlg'); const box = $('#of-box'); const toast = $('#of-toast');
@@ -17,6 +17,7 @@ const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches || ro
 // ---------- Scene
 const sel = (b) => (b?.dataset?.a ? `[data-a="${b.dataset.a}"][data-v="${CSS.escape(b.dataset.v || '')}"]` : '');
 function draw() {
+  if (walking) { redraw = true; return; } // after the walk
   const html = scene(data);
   if (html === drawn) return;
   const keep = root.contains(document.activeElement) ? sel(document.activeElement) : '';
@@ -174,11 +175,91 @@ const ACT = {
       say(out.message);
     } catch (e) { b.disabled = false; fail(e); } finally { busy = false; }
   },
+  async study(b) {
+    if (busy) return;
+    busy = true; b.disabled = true; b.textContent = 'Судалж байна…';
+    const key = b.dataset.v;
+    try {
+      const out = await call(`/admin/office/${key}/study`, { go: '1' });
+      await refresh().catch(() => {});
+      const opener = open?.opener; open = { data, opener };
+      show('agent', agentSheet(data, key)); say(out.message);
+    } catch (e) { b.disabled = false; b.textContent = 'Одоо судлуулах'; fail(e); } finally { busy = false; }
+  },
 };
 document.addEventListener('click', (e) => {
   const b = e.target.closest('#of-scene [data-a],#of-dlg [data-a]');
   if (b && !b.disabled) { toast.replaceChildren(); if (root.contains(b)) pressed = sel(b); ACT[b.dataset.a]?.(b); }
 });
+
+// ---------- Talk: the one who passed something on walks over and says it. Real exchanges only (data.talk), the new
+// ones first, then the last seven days again, each with the day and time it happened.
+const layer = $('#of-layer');
+let walking = false; let redraw = false; let turn = -1;
+const told = new Set(data.talk.map((x) => x.key));
+const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const desk = (k) => $(`.of-p[data-v="${CSS.escape(k)}"]`, root);
+const inView = (n) => { const r = n.getBoundingClientRect(); return r.bottom > 80 && r.top < innerHeight - 120; };
+function nextTalk() {
+  const ok = (x) => desk(x.from) && desk(x.to) && x.text && inView(desk(x.from)) && inView(desk(x.to));
+  const fresh = data.talk.find((x) => !told.has(x.key));
+  if (fresh) { told.add(fresh.key); if (ok(fresh)) return fresh; }
+  const list = [...data.talk].reverse().slice(0, 20);
+  for (let i = 1; i <= list.length; i++) { const n = (turn + i) % list.length; if (ok(list[n])) { turn = n; return list[n]; } }
+  return null;
+}
+function bubble(text, when, at, W) {
+  const b = Object.assign(document.createElement('div'), { className: 'of-bubble' });
+  if (when) b.append(Object.assign(document.createElement('time'), { textContent: when }));
+  b.append(text.length > 130 ? `${text.slice(0, 128).trimEnd()}…` : text);
+  layer.append(b);
+  const w = b.offsetWidth; const left = Math.max(4, Math.min(W - w - 4, at.x - w / 2));
+  b.style.left = `${left}px`; b.style.top = `${Math.max(4, at.y - b.offsetHeight - 12)}px`;
+  b.style.setProperty('--tip', `${Math.max(14, Math.min(w - 14, at.x - left))}px`);
+  return b;
+}
+const readTime = (t) => 2200 + Math.min(130, t.length) * 45;
+async function play(x) {
+  walking = true;
+  const a = desk(x.from); const b = desk(x.to); const box0 = layer.getBoundingClientRect();
+  const A = $('svg', a).getBoundingClientRect(); const B = $('svg', b).getBoundingClientRect();
+  const w = A.width * 0.72; const h = w * 154 / 104;
+  const side = A.left + A.width / 2 <= B.left + B.width / 2 ? -1 : 1; // stops on the side they come from
+  const p0 = { x: A.left - box0.left + (A.width - w) / 2, y: A.bottom - box0.top - h };
+  const p1 = { x: Math.max(0, Math.min(box0.width - w, B.left - box0.left + (B.width - w) / 2 + side * B.width * 0.6)), y: B.bottom - box0.top - h + 6 };
+  const f = Object.assign(document.createElement('div'), { className: 'of-walker', innerHTML: walker(x.from, x.id ? x : null) });
+  Object.assign(f.style, { width: `${w}px`, height: `${h}px` });
+  const at = (p) => `translate(${p.x}px,${p.y}px)`;
+  const go = async (from, to) => {
+    f.classList.add('of-go2');
+    await f.animate([{ transform: at(from) }, { transform: at(to) }], { duration: Math.max(900, Math.min(3200, Math.hypot(to.x - from.x, to.y - from.y) * 5)), easing: 'ease-in-out', fill: 'forwards' }).finished.catch(() => {});
+    f.classList.remove('of-go2');
+  };
+  try {
+    a.classList.add('of-away'); f.style.transform = at(p0); layer.append(f);
+    await go(p0, p1);
+    const one = bubble(x.text, x.when, { x: p1.x + w / 2, y: p1.y }, box0.width);
+    await wait(readTime(x.text)); one.remove();
+    if (x.reply) {
+      const two = bubble(x.reply, '', { x: B.left - box0.left + B.width / 2, y: B.top - box0.top }, box0.width);
+      await wait(readTime(x.reply)); two.remove();
+    }
+    await go(p1, p0);
+  } finally {
+    layer.replaceChildren(); a.classList.remove('of-away');
+    walking = false;
+    if (redraw) { redraw = false; draw(); }
+  }
+}
+async function talkLoop() {
+  for (;;) {
+    await wait(5000);
+    if (document.hidden || dlg.open || busy || still()) continue;
+    const x = nextTalk();
+    if (x) await play(x).catch((e) => console.error(e));
+  }
+}
+talkLoop();
 
 // ---------- Movement switch, remembered on this device
 const stop = $('#of-still');

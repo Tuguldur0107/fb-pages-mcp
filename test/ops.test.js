@@ -125,7 +125,7 @@ test('sales agent: drafts a follow-up only inside the 24h window, never sends it
   assert.match(saraa.body, /24 цаг хаагдсан/);
   assert.match(saraa.body, /88001122/);
   assert.equal(f.prompts.length, 1, 'AI is asked only for the lead inside the window');
-  assert.match(f.sent[0], /Борлуулалт/);
+  assert.match(f.sent[0], /Sales/);
   assert.match(f.sent[0], /хүн уншина/);
   assert.deepEqual(f.statuses.map((s) => s[1]), ['working', 'done']);
 });
@@ -140,7 +140,7 @@ test('analyst agent: report saved and sent, old posts not counted', async () => 
   assert.equal(r.pages[0].skipped, 1);
   assert.equal(f.reports.length, 1);
   assert.match(f.reports[0].text, /тооцоогүй/);
-  assert.match(f.sent[0], /Анализч/);
+  assert.match(f.sent[0], /Analyst/);
 });
 
 test('kb agent: proposals per question group, rules-only text without AI', async () => {

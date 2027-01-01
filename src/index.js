@@ -10,7 +10,7 @@ import { signState, verifyState, safeEqual } from './crypto.js';
 import { exchangeCode, longLivedUserToken, fetchUserPages, fetchMe, appSubscriptions, subscribeAppPage } from './graph.js';
 import { mountBot, botStore, botMessenger, botActions, botSettings, botNotify } from './bot/index.js';
 import { createAdminRouter } from './admin.js';
-import { approvals, draftStore, officeStore, officeScheduled, officeThumb, opsStore, opsAgents, startOpsAgents } from './agency/index.js';
+import { approvals, draftStore, officeStore, officeScheduled, officeThumb, opsStore, opsAgents, talkStore, studyStore, studies, startOpsAgents } from './agency/index.js';
 import { mountLegal } from './legal.js';
 
 const app = express();
@@ -111,7 +111,7 @@ async function main() {
     secret: config.mcpSecret,
     sessionKey: Buffer.from(config.tokenEncKey, 'hex'),
     store: botStore, messenger: botMessenger, actions: botActions, settings: botSettings, notify: botNotify, listPages,
-    agency: { approvals, drafts: draftStore, office: officeStore, ops: opsStore, runOps: opsAgents.run, scheduled: officeScheduled, thumb: officeThumb },
+    agency: { approvals, drafts: draftStore, office: officeStore, ops: opsStore, runOps: opsAgents.run, scheduled: officeScheduled, talk: talkStore, studyStore, study: studies.run, thumb: officeThumb },
     appId: config.fbAppId,
     publicBase: config.baseUrl,
     // The app's own Page-object webhook fields. "Хадгалах" with comments on adds "feed" here too.
