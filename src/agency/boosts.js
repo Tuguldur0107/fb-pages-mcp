@@ -105,6 +105,7 @@ export function createBoosts(deps) {
   const now = () => (deps.now ? deps.now() : new Date());
   const tz = deps.tzOffsetMinutes ?? 480;
   const { boosts, ads } = deps;
+  // The Telegram group is the whole team's, so no amounts there; those are the owner's, in the office.
   const tell = (text) => Promise.resolve(deps.notify?.send(text, deps.adminUrl ? { button: { text: 'Оффис нээх', url: `${deps.adminUrl}/admin/office` } } : {})).catch(() => {});
   const first = (b) => `«${(b.post_text || 'Пост').split('\n')[0].slice(0, 70)}»`;
 
@@ -164,7 +165,7 @@ export function createBoosts(deps) {
     if (post.eligible === false) throw new BoostError('Meta энэ постыг бүүстлэх боломжгүй гэж байна.');
     const row = await boosts.add({ pageId, pageName: page.name, post, goal, reason: String(reason).trim().slice(0, 400), by, budgetCents, days, ageMin, ageMax });
     if (!row) throw new BoostError('Энэ пост дээр шийдээгүй санал эсвэл явж байгаа бүүст аль хэдийн байна.');
-    await tell(`📣 Бүүстийн санал #${row.id} (${page.name}): ${first(row)}\nХамгийн ихдээ ${usd(budgetCents)}, ${days} хоног. Таныг батлахгүйгээр эхлэхгүй.`);
+    await tell(`📣 Бүүстийн санал #${row.id} (${page.name}): ${first(row)}\nДүнг нь оффис дээр хараад шийднэ. Батлахгүйгээр эхлэхгүй.`);
     return row;
   }
 
@@ -252,7 +253,7 @@ reason: яагаад энэ пост вэ, нэг хоёр монгол өгүү
       }
     }
     await boosts.set(id, { status: 'running' });
-    await tell(`▶️ Бүүст #${id} эхэллээ: ${first(b)}\n${usd(budgetCents)} хүртэл, ${days} хоног. Meta зарыг эхлээд шалгана.`);
+    await tell(`▶️ Бүүст #${id} эхэллээ: ${first(b)}\n${days} хоног явна. Meta зарыг эхлээд шалгана.`);
     return boosts.get(id);
   }
   /** A boost that never started: its paused campaign is removed. False when Meta did not confirm that. */
@@ -272,9 +273,8 @@ reason: яагаад энэ пост вэ, нэг хоёр монгол өгүү
     }
     await boosts.set(id, { status: 'stopped', stopped_at: now(), error: null });
     await ads.results(token, { campaignId: b.campaign_id, adId: b.ad_id }).then((r) => keep(id, r)).catch(() => {});
-    const done = await boosts.get(id);
-    await tell(`⏹ Бүүст #${id} зогслоо: ${first(b)}\nЗарцуулсан: ${done.spend_cents === null ? 'Meta тооцоолж байна' : usd(done.spend_cents)}.`);
-    return done;
+    await tell(`⏹ Бүүст #${id} зогслоо: ${first(b)}`);
+    return boosts.get(id);
   }
   const keep = (id, r) => boosts.set(id, { spend_cents: r.spendCents, reach: r.reach, chats: r.chats, delivery: r.delivery, synced_at: now() });
 
@@ -303,7 +303,7 @@ reason: яагаад энэ пост вэ, нэг хоёр монгол өгүү
         if (r.delivery === 'DISAPPROVED' && b.delivery !== 'DISAPPROVED') await tell(`⚠️ Meta бүүст #${b.id}-ийн зарыг зөвшөөрсөнгүй: ${first(b)}\nШалтгааныг Ads Manager дээрээс харна.`);
         if (!st) continue;
         if (at > new Date(b.end_at)) {
-          if (await boosts.set(b.id, { status: 'finished' }, SPENDING)) await tell(`🏁 Бүүст #${b.id} дууслаа: ${first(b)}\n${usd(r.spendCents)} зарцуулж ${r.reach} хүнд хүрсэн, ${r.chats} чат эхэлсэн.`);
+          if (await boosts.set(b.id, { status: 'finished' }, SPENDING)) await tell(`🏁 Бүүст #${b.id} дууслаа: ${first(b)}\n${r.reach} хүнд хүрсэн, ${r.chats} чат эхэлсэн.`);
         } else if (st !== 'ACTIVE') await boosts.set(b.id, { status: 'stopped', stopped_at: at }, SPENDING); // turned off in Ads Manager
       } catch (e) { console.error(`[agency/boosts] sync #${b.id}: ${e.message}`); }
     }

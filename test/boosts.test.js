@@ -39,6 +39,8 @@ test('an approval starts exactly what was shown, once', async () => {
   assert.ok(Math.abs(made.endAt - Date.now() - 5 * DAY) < 5000);
   const r = await s.boostStore.get(2);
   assert.deepEqual([r.status, r.campaign_id, r.ad_id, r.decided_by], ['running', 'c2', 'a2', 'Эзэмшигч']);
+  const said = s.calls.filter((c) => c[0] === 'telegram').map((c) => c[1]).join('\n');
+  assert.ok(said.includes('#2') && !said.includes('$'), 'the team group hears of it, without amounts');
   await assert.rejects(boosts.approve(2, see(b)), /шийдэгдсэн/);
 });
 
