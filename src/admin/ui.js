@@ -38,6 +38,7 @@ export const icon = {
   bolt: I('<path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/>'),
   office: I('<rect x="3.5" y="13" width="17" height="6.5" rx="1.5"/><rect x="7" y="4.5" width="10" height="7" rx="1.5"/><path d="M12 11.5V13"/>'),
   approve: I('<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 12.5l2.5 2.5L16 9.5"/>'),
+  lock: I('<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>'),
   inbox: I('<path d="M3.5 13.5 6 5.5h12l2.5 8v5h-17z"/><path d="M3.5 13.5h5l1.5 2.5h4l1.5-2.5h5"/>'),
 };
 
@@ -53,6 +54,7 @@ const NAV = [
   ['pages', '/admin/pages', 'Пэйжүүд', icon.pages, true],
   ['users', '/admin/users', 'Ажилтнууд', icon.leads, true],
   ['audit', '/admin/audit', 'Бүртгэл', icon.check, true],
+  ['passkey', '/admin/passkey', 'Нууц үггүй нэвтрэх', icon.lock, true],
 ];
 // Phone tabs: the sections a person decides in. Approvals are the owner's, so staff get questions there instead.
 const tabKeys = (user) => ['overview', 'chats', 'leads', user?.role === 'owner' ? 'approvals' : 'questions'];
@@ -256,7 +258,7 @@ function head(title) {
 
 /** Full page with the sidebar (desktop) and bottom tabs (phone). opts: { active, sub, actions, badges, user, menuPage } */
 export function layout(title, body, { active = '', sub = '', actions = '', badges = {}, user = null, menuPage = false } = {}) {
-  const items = NAV.filter(([, , , , ownerOnly]) => !ownerOnly || user?.role === 'owner');
+  const items = NAV.filter(([, , , , ownerOnly]) => !ownerOnly || user?.role === 'owner').filter(([k]) => k !== 'passkey' || user.id === 0); // passkeys belong to the MCP_SECRET login
   const nav = items.map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span>${badges[k] ? `<span class="count">${esc(badges[k])}</span>` : ''}</a>`).join('');
   const TABS = tabKeys(user);
   const tabs = items.filter(([k]) => TABS.includes(k)).map(([k, href, label, ic]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${ic}<span>${esc(label)}</span>${badges[k] ? `<span class="count">${esc(badges[k])}</span>` : ''}</a>`).join('')

@@ -1,5 +1,5 @@
 // /admin: server-rendered dashboard to watch and steer the Messenger bot.
-// Login with MCP_SECRET; the session is an HMAC-signed, HttpOnly cookie: 30 days,
+// Login with MCP_SECRET or the owner's passkey (src/admin/passkey.js); the session is an HMAC-signed, HttpOnly cookie: 30 days,
 // renewed while the device is used, 180 days at most after one login. Deleting
 // customer data and changing accounts also need a login from the last 12 hours.
 // POST forms are protected by SameSite=Strict cookies plus an Origin/Referer check.
@@ -15,6 +15,7 @@ import { ICE_ANSWER_DRAFTS, getIceAnswers, saveIceAnswers } from './bot/settings
 import { BIZPRO_ALL, MAX_ATTACHMENTS, MAX_FILE_BYTES, cleanRefs, checkUpload, bizproUrl } from './bot/attachments.js';
 import { esc, fmtTime, ago, icon, layout, bare, flash, empty, kpi, avatar, barChart, legend } from './admin/ui.js';
 import { hashPassword, verifyPassword, passwordProblem, createLoginLimiter } from './admin/auth.js';
+import { createPasskeys, passkeyScript, loginFormScript, deviceName, lockName } from './admin/passkey.js';
 import { AGENTS, AGENT_STATUSES, LOG_DAYS, ACTIVE_PHASE } from './agency/office.js';
 import { DRAFT_STATUSES, criticWarns } from './agency/drafts.js';
 import { questionRef, isImprove } from './agency/ops.js';
@@ -31,6 +32,8 @@ const MAX_LOGIN_AGE = 180 * 24 * 3600_000; // after this long a device logs in a
 const MAX_BULK = 20; // posts approved with one press
 const FRESH_HOURS = 12; // sensitive changes need a login at most this old
 const COOKIE = 'admin_session';
+const OWNER_NAME = 'owner'; // the owner's login name, for password managers; an empty name works too
+const LATER = 'admin_pklater'; // "not now" to the passkey offer, kept per browser
 const ROLE = { user: 'Харилцагч', assistant: 'Бот', staff: 'Ажилтан', system: 'Систем' };
 const KIND = { unknown: ['Мэдлэгт алга', 'bot'], handoff: ['Ажилтанд шилжсэн', 'human'], cap: ['AI хязгаар', 'bad'] };
 const DAY = 86_400_000;
@@ -112,6 +115,14 @@ export function createAdminRouter(deps) {
     `${COOKIE}=${value}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`);
   const OWNER = { id: 0, name: 'Эзэмшигч', username: '', role: 'owner' };
   const limiter = createLoginLimiter();
+  const passkeys = createPasskeys({ store, sessionKey, secret });
+  const baseOf = (req) => publicBase || `${req.protocol}://${req.get('host')}`;
+  const originOf = (req) => new URL(baseOf(req)).origin;
+  const cookieNamed = (req, name) => (req.headers.cookie || '').split(';').map((c) => c.trim()).find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1);
+  // A page opened from another app or site can arrive without the SameSite=Strict cookie although the browser has it
+  // (seen in Safari on iPhone). This opens the same address once more from our own page, where the cookie is sent.
+  const heldBack = (req) => req.method === 'GET' && !cookieOf(req) && ['cross-site', 'same-site', 'none'].includes(req.get('sec-fetch-site'));
+  const openAgain = (res, url) => res.send(bare('Нээж байна', `<meta http-equiv="refresh" content="0;url=${esc(url)}"><div class="login"><div class="card"><p>Нээж байна. <a href="${esc(url)}">Үргэлжлүүлэх</a></p></div></div>`));
   const log = async (req, action, target = null, detail = null) => {
     try { await store.audit({ userId: req.user?.id ?? null, userName: req.user?.name || '?', action, target: target === null ? null : String(target), detail: detail === null ? null : String(detail).slice(0, 500) }); }
     catch (e) { console.error('[admin] audit failed', e.message); }
@@ -135,16 +146,30 @@ export function createAdminRouter(deps) {
     return hosts.has(host) ? next() : res.status(403).send('Forbidden');
   });
 
-  r.get('/admin/login', (req, res) => res.send(bare('Нэвтрэх', `<div class="login"><div class="card">
+  r.get('/admin/login', wrap(async (req, res) => {
+    const next = safeNext(req.query.next);
+    // Already logged in (a login page left open in a tab, a link opened from another app): go on, don't ask again.
+    if (!req.query.again && !req.query.err && !req.query.fb) {
+      if (readSession(cookieOf(req))) return res.redirect(303, next || '/admin');
+      if (heldBack(req)) return openAgain(res, next || '/admin');
+    }
+    const hasKeys = (await passkeys.list().catch(() => [])).length > 0;
+    const err = { locked: 'Олон удаа буруу оролдлоо. 15 минутын дараа дахин оролдоно уу.', pk: 'Нэвтэрч чадсангүй. Дахин дарах, эсвэл нууц үгээр нэвтэрнэ үү.' }[req.query.err] || 'Нэвтрэх нэр эсвэл нууц үг буруу байна.';
+    const hidden = next ? `<input type="hidden" name="next" value="${esc(next)}">` : '';
+    return res.send(bare('Нэвтрэх', `<div class="login"><div class="card">
     <div class="brand" style="padding:0 0 18px"><div class="logo">C</div><div><b>Chipmo</b><span>Messenger ботын удирдлага</span></div></div>
-    ${req.query.err === 'locked' ? '<div class="flash err">Олон удаа буруу оролдлоо. 15 минутын дараа дахин оролдоно уу.</div>' : req.query.err ? '<div class="flash err">Нэвтрэх нэр эсвэл нууц үг буруу байна.</div>' : ''}
+    ${req.query.err ? `<div class="flash err">${err}</div>` : ''}
     ${FB_MSG[req.query.fb] || ''}${req.query.again ? '<div class="flash ok">Энэ үйлдлийг хийхийн өмнө аюулгүй байдлын үүднээс дахин нэвтэрнэ үү.</div>' : ''}
-    ${fbLogin?.appId ? `<a class="btn fb" href="/admin/login/facebook${safeNext(req.query.next) ? `?next=${encodeURIComponent(safeNext(req.query.next))}` : ''}" style="width:100%;justify-content:center;background:#1877f2;color:#fff">${FB_ICON}Facebook-ээр нэвтрэх</a>
+    ${hasKeys ? `<div data-passkey-box><form method="post" action="/admin/login/passkey">${hidden}<input type="hidden" name="data">${req.query.again ? '<input type="hidden" name="again" value="1">' : ''}
+    <button type="button" data-passkey style="width:100%;justify-content:center">${icon.lock}${esc(lockName(req.get('user-agent'))[1])} нэвтрэх</button><p class="muted" data-passkey-msg role="status" style="margin:8px 0 0;text-align:center"></p></form>
+    <div class="muted" style="text-align:center;margin:6px 0 10px;font-size:13px">эсвэл</div></div>` : ''}
+    ${fbLogin?.appId ? `<a class="btn fb" href="/admin/login/facebook${next ? `?next=${encodeURIComponent(next)}` : ''}" style="width:100%;justify-content:center;background:#1877f2;color:#fff">${FB_ICON}Facebook-ээр нэвтрэх</a>
     <div class="muted" style="text-align:center;margin:14px 0 10px;font-size:13px">эсвэл нэвтрэх нэр, нууц үгээр</div>` : ''}
-    <form method="post" action="/admin/login" class="stack">${safeNext(req.query.next) ? `<input type="hidden" name="next" value="${esc(safeNext(req.query.next))}">` : ''}
-    <label class="field"><span>Нэвтрэх нэр</span><input name="username" autocomplete="username" autocapitalize="none" autofocus><small>Эзэмшигч MCP_SECRET-ээр нэвтрэхдээ хоосон орхино.</small></label>
+    <form method="post" action="/admin/login" class="stack" id="login">${hidden}<input type="hidden" name="pk">
+    <label class="field"><span>Нэвтрэх нэр</span><input name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"${hasKeys ? '' : ' autofocus'}><small>Эзэмшигч: ${OWNER_NAME} (хоосон орхиж болно).</small></label>
     <label class="field"><span>Нууц үг</span><input type="password" name="secret" autocomplete="current-password" required></label>
-    <button style="width:100%;justify-content:center">Нэвтрэх</button></form></div></div>`)));
+    <button${hasKeys ? ' class="sec"' : ''} style="width:100%;justify-content:center">Нэвтрэх</button></form></div></div>${loginFormScript}${hasKeys ? passkeyScript({ mode: 'get', challenge: passkeys.challenge('login') }) : ''}`));
+  }));
 
   // ---------- Facebook login (public_profile only; separate from the page-connection login) ----------
   // A first login creates a request that the owner approves on the Staff page. The state cookie
@@ -152,9 +177,7 @@ export function createAdminRouter(deps) {
   // SameSite=Strict cookie set then is not sent on the redirect that follows, so the callback
   // answers with a page that moves on to /admin itself.
   const FB_STATE = 'admin_fbstate';
-  const baseOf = (req) => publicBase || `${req.protocol}://${req.get('host')}`;
   const fbRedirect = (req) => `${baseOf(req)}/admin/login/facebook/callback`;
-  const cookieNamed = (req, name) => (req.headers.cookie || '').split(';').map((c) => c.trim()).find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1);
   r.get('/admin/login/facebook', (req, res) => {
     if (!fbLogin?.appId) return res.redirect(303, '/admin/login');
     const state = crypto.randomBytes(16).toString('hex');
@@ -216,10 +239,11 @@ export function createAdminRouter(deps) {
     const username = String(req.body.username || '').trim();
     const password = String(req.body.secret || '');
     let user = null;
-    if (!username) {
+    if (!username || username.toLowerCase() === OWNER_NAME) {
       const ok = secret && crypto.timingSafeEqual(crypto.createHash('sha256').update(password).digest(), crypto.createHash('sha256').update(String(secret)).digest());
       if (ok) user = OWNER;
-    } else {
+    }
+    if (!user && username) {
       const u = await store.getUserForLogin(username);
       if (u?.active && u.password_hash && verifyPassword(password, u.password_hash)) { user = u; await store.touchLogin(u.id); }
     }
@@ -228,6 +252,24 @@ export function createAdminRouter(deps) {
     req.user = user;
     await log(req, 'login');
     setCookie(res, makeSession(user.id), SESSION_HOURS * 3600);
+    // The password was typed on a device with Face ID or similar and no passkey from such a device yet: offer it once.
+    if (user === OWNER && req.body.pk === '1' && !cookieNamed(req, LATER)) {
+      const device = deviceName(req.get('user-agent'));
+      if (!(await passkeys.list().catch(() => [{ device }])).some((k) => k.device === device)) return res.redirect(303, `/admin/passkey?${new URLSearchParams({ offer: '1', next: next || '/admin' })}`);
+    }
+    return res.redirect(303, next || '/admin');
+  }));
+
+  r.post('/admin/login/passkey', wrap(async (req, res) => {
+    const key = req.ip || 'x';
+    const next = safeNext(req.body.next); const again = req.body.again ? '1' : '';
+    if (limiter.blocked(key)) return res.redirect(303, loginUrl({ err: 'locked', next, again }));
+    const hit = await passkeys.verify(req.body.data, { origin: originOf(req) });
+    if (!hit) { limiter.fail(key); return res.redirect(303, loginUrl({ err: 'pk', next, again })); }
+    limiter.reset(key);
+    req.user = OWNER;
+    await log(req, 'login', null, `passkey, ${hit.device}`);
+    setCookie(res, makeSession(OWNER.id), SESSION_HOURS * 3600);
     return res.redirect(303, next || '/admin');
   }));
 
@@ -241,11 +283,7 @@ export function createAdminRouter(deps) {
     const session = readSession(cookieOf(req));
     const next = safeNext(pageOf(req));
     if (!session) {
-      // A link opened from another site (Telegram Web) arrives without the SameSite=Strict cookie: open the
-      // same address once more from here, where the browser does send it.
-      if (req.method === 'GET' && next && !cookieOf(req) && req.get('sec-fetch-site') === 'cross-site') {
-        return res.send(bare('Нээж байна', `<meta http-equiv="refresh" content="0;url=${esc(next)}"><div class="login"><div class="card"><p>Нээж байна. <a href="${esc(next)}">Үргэлжлүүлэх</a></p></div></div>`));
-      }
+      if (next && heldBack(req)) return openAgain(res, next);
       return res.redirect(303, loginUrl({ next }));
     }
     const { uid } = session;
@@ -276,6 +314,7 @@ export function createAdminRouter(deps) {
   r.use('/admin/c/:id/delete', freshLogin);
   r.use('/admin/users', freshLogin);
   r.use('/admin/boosts', freshLogin); // spending limits and the connection to the ad account
+  for (const path of ['/admin/passkey/add', '/admin/passkey/remove']) r.use(path, freshLogin); // a new way in
 
   r.post('/admin/logout', async (req, res) => { await log(req, 'logout'); setCookie(res, '', 0); res.redirect(303, '/admin/login'); });
 
@@ -755,6 +794,7 @@ export function createAdminRouter(deps) {
     const username = String(req.body.username || '').trim().toLowerCase();
     const role = ['owner', 'staff'].includes(req.body.role) ? req.body.role : 'staff';
     if (!name || !/^[a-z0-9._-]{3,40}$/.test(username)) return back(res, '/admin/users', 'err', 'Нэр, нэвтрэх нэрээ шалгана уу (латин үсэг, тоо, 3-40 тэмдэгт).');
+    if (username === OWNER_NAME) return back(res, '/admin/users', 'err', 'Энэ нэрийг эзэмшигч ашигладаг. Өөр нэр сонгоно уу.');
     const problem = passwordProblem(req.body.password);
     if (problem) return back(res, '/admin/users', 'err', problem);
     const created = await store.createUser({ username, name, role, passwordHash: hashPassword(req.body.password) });
@@ -787,9 +827,53 @@ export function createAdminRouter(deps) {
     return back(res, '/admin/users', 'ok', approve ? 'Баталлаа. Тэр одоо Facebook-ээр нэвтэрч болно.' : 'Татгалзлаа.');
   }));
 
+  // ---------- The owner's passkeys ----------
+  // They log in as the MCP_SECRET owner, so only that login sees and changes them, not other owner accounts.
+  r.use('/admin/passkey', (req, res, next) => (req.user.id === 0 ? next() : res.redirect(303, '/admin')));
+  r.get('/admin/passkey', wrap(async (req, res) => {
+    const keys = await passkeys.list();
+    const [lock, withLock] = lockName(req.get('user-agent')); const next = safeNext(req.query.next);
+    const script = passkeyScript({ mode: 'create', challenge: passkeys.challenge('add'), userId: passkeys.userId, known: keys.map((k) => k.id) });
+    const button = (label) => `<form method="post" action="/admin/passkey/add"><input type="hidden" name="data">${next ? `<input type="hidden" name="next" value="${esc(next)}">` : ''}
+      <button type="button" data-passkey${req.query.offer ? ' style="width:100%;justify-content:center"' : ''}>${icon.lock}${esc(label)}</button><p class="muted" data-passkey-msg role="status" style="margin:8px 0 0"></p></form>`;
+    if (req.query.offer) {
+      return res.send(bare('Нууц үггүй нэвтрэх', `<div class="login"><div class="card">${flash(req.query)}
+        <h1 style="font-size:22px;margin:0 0 8px">Дараагийн удаа нууц үг бичихгүй</h1>
+        <p class="muted" style="margin:0 0 16px;font-size:14px">${esc(withLock)} нэг дараад ордог болгоё. Нэг удаа тохируулна.</p>
+        ${button(`${lock} тохируулах`)}
+        <form method="post" action="/admin/passkey/later" style="margin-top:4px"><input type="hidden" name="next" value="${esc(next)}"><button class="sec" style="width:100%;justify-content:center">Дараа</button></form></div></div>${script}`));
+    }
+    const row = (k) => `<tr><td><b>${esc(k.device)}</b><div class="muted">Нэмсэн: ${esc(t(k.createdAt).slice(0, 10))}</div></td><td class="muted">${k.usedAt ? `Сүүлд: ${esc(rel(k.usedAt))}` : 'Ашиглаагүй'}</td>
+      <td><form method="post" action="/admin/passkey/remove"><input type="hidden" name="id" value="${esc(k.id)}"><button class="sec">Хасах</button></form></td></tr>`;
+    const again = res.locals.fresh ? '' : `<div class="note">Нэмэх, хасахад дахин нэвтэрсэн байх шаардлагатай. <a href="${loginUrl({ again: '1', next: '/admin/passkey' })}">Дахин нэвтрэх</a></div>`;
+    return page(res, 'Нууц үггүй нэвтрэх', `${flash(req.query)}<div class="stack">${again}
+      <div class="card"><h3>Энэ төхөөрөмж</h3><p class="muted">Тохируулсны дараа нэвтрэх хуудсанд ${esc(withLock)} нэг дараад орно. Царай, хурууны хээ тань төхөөрөмжөөсөө гарахгүй.</p>${button(`${lock} тохируулах`)}</div>
+      <div class="card"><h3>Тохируулсан төхөөрөмж</h3>${keys.length ? `<div class="tbl rows"><table><tr><th>Төхөөрөмж</th><th>Ашигласан</th><th>Өөрчлөх</th></tr>${keys.map(row).join('')}</table></div>` : empty(icon.lock, 'Одоогоор алга')}
+        <p class="muted" style="margin-bottom:0">Утсаа гээсэн бол эндээс хасна. MCP_SECRET солиход бүгд хүчингүй болно.</p></div></div>${script}`,
+    { active: 'passkey', sub: 'Face ID, Touch ID эсвэл төхөөрөмжийнхөө түгжээгээр орох' });
+  }));
+  r.post('/admin/passkey/add', wrap(async (req, res) => {
+    const next = safeNext(req.body.next); const device = deviceName(req.get('user-agent'));
+    try { await passkeys.add(req.body.data, { origin: originOf(req), device }); } catch (e) {
+      console.error('[admin] passkey not added:', e.message);
+      return back(res, next ? `/admin/passkey?${new URLSearchParams({ offer: '1', next })}` : '/admin/passkey', 'err', 'Тохируулж чадсангүй. Дахин дарна уу.');
+    }
+    await log(req, 'passkey_add', null, device);
+    return next ? res.redirect(303, next) : back(res, '/admin/passkey', 'ok', 'Тохирууллаа. Дараагийн удаа нууц үг бичихгүй.');
+  }));
+  r.post('/admin/passkey/later', (req, res) => {
+    res.setHeader('Set-Cookie', `${LATER}=1; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=${90 * 24 * 3600}`);
+    res.redirect(303, safeNext(req.body.next) || '/admin');
+  });
+  r.post('/admin/passkey/remove', wrap(async (req, res) => {
+    if (!await passkeys.remove(String(req.body.id || ''))) return back(res, '/admin/passkey', 'err', 'Төхөөрөмж олдсонгүй.');
+    await log(req, 'passkey_remove');
+    return back(res, '/admin/passkey', 'ok', 'Хаслаа.');
+  }));
+
   // ---------- Audit log (owner only) ----------
   const ACTION_LABEL = {
-    login: 'Нэвтэрсэн', logout: 'Гарсан', reply: 'Хариу бичсэн', pause: 'Ботыг зогсоосон', resume: 'Ботыг үргэлжлүүлсэн', delete_customer_data: 'Харилцагчийн өгөгдөл устгасан',
+    login: 'Нэвтэрсэн', logout: 'Гарсан', passkey_add: 'Нууц үггүй нэвтрэлт нэмсэн', passkey_remove: 'Нууц үггүй нэвтрэлт хассан', reply: 'Хариу бичсэн', pause: 'Ботыг зогсоосон', resume: 'Ботыг үргэлжлүүлсэн', delete_customer_data: 'Харилцагчийн өгөгдөл устгасан',
     lead: 'Лид шинэчилсэн', resolve_question: 'Асуулт шийдсэн', reopen_question: 'Асуултыг шийдээгүй болгосон', suggestion_done: 'Агентын санал хийсэн', suggestion_dismissed: 'Агентын санал хэрэггүй гэсэн', ops_run: 'Агент ажиллуулсан', agent_study: 'Агентаар судлуулсан', agent_task: 'Агентад ажил өгсөн', agent_task_cancel: 'Агентын ажлыг болиулсан', improve_done: 'Агентын сайжруулалтыг зөвшөөрсөн', improve_dismissed: 'Агентын сайжруулалтыг хаасан', improve_withdrawn: 'Сайжруулалтыг мөрдөхөө больсон', auto_reply_settings: 'Автомат хариулт тохируулсан', ice_breakers: 'Санал болгох асуулт засварласан',
     take_thread: 'Чат бот руу шилжүүлсэн', subscribe_page: 'Пэйж холбосон', telegram_test: 'Telegram тест', app_feed_subscribe: 'Meta аппад коммент холбосон', file_upload: 'Файл оруулсан', draft_approve: 'Пост баталсан', draft_reject: 'Пост татгалзсан', boost_suggest: 'Бүүстийн санал гаргуулсан', boost_start: 'Бүүст батлах товч дарсан', boost_stop: 'Бүүст зогсоосон', boost_change: 'Бүүстийн санал өөрчилсөн', boost_decline: 'Бүүст татгалзсан', boost_limits: 'Бүүстийн хязгаар тавьсан', boost_account: 'Зарын данс сонгосон', boost_disconnect: 'Зарын эрх салгасан', file_delete: 'Файл устгасан', user_add: 'Ажилтан нэмсэн', user_change: 'Ажилтан өөрчилсөн',
     fb_request: 'Facebook-ээр нэвтрэх хүсэлт илгээсэн', user_approve: 'Нэвтрэх хүсэлт баталсан', user_reject: 'Нэвтрэх хүсэлт татгалзсан',
